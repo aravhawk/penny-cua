@@ -4,7 +4,9 @@
 
 ```bash
 sudo apt install -y chromium
-npm i -g penny-cua command-code && cmd login
+git clone https://github.com/aravhawk/penny-cua && cd penny-cua
+npm install && npm run build && npm link
+npm i -g command-code && cmd login
 penny-cua init && penny-cua doctor --probe
 ```
 
