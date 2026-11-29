@@ -54,6 +54,43 @@ function slimProperty(schema: unknown, note?: string): Record<string, unknown> {
   return out;
 }
 
+const NAMELESS_CONTAINER = /^\s*- (?:cell|row|generic|group|list|table|rowgroup|columnheader|LayoutTable\w*) \[ref=e\d+\]$/;
+const LONG_NAME = /"([^"\\]|\\.){161,}"/g;
+const LONG_HINT = /hint="((?:[^"\\]|\\.){41,})"/g;
+
+const NAMED_CONTAINER = /^(\s*)- (?:cell|row|LayoutTable\w*) "((?:[^"\\]|\\.)*)" \[ref=e\d+\]$/;
+const CHILD_NAME = /^\s*- \w+ "((?:[^"\\]|\\.)*)"/;
+const indentOf = (line: string): number => line.length - line.trimStart().length;
+
+/** True for a named container whose text is just its children's names, which the next lines already list. */
+function repeatsChildren(lines: string[], index: number): boolean {
+  const match = NAMED_CONTAINER.exec(lines[index] ?? "");
+  if (!match) return false;
+  const indent = (match[1] ?? "").length;
+  const names: string[] = [];
+  for (let i = index + 1; i < lines.length && indentOf(lines[i] ?? "") > indent; i++) {
+    const child = CHILD_NAME.exec(lines[i] ?? "");
+    if (child?.[1]) names.push(child[1]);
+  }
+  if (names.length === 0) return false;
+  let rest = match[2] ?? "";
+  for (const name of names) rest = rest.replace(name, "");
+  return rest.replace(/[^\p{L}\p{N}]/gu, "").length <= 6;
+}
+
+/**
+ * Shrink a snapshot without losing anything the agent acts on: unnamed layout containers carry only
+ * a ref and nothing to identify them, and very long accessible names and hints repeat text that
+ * the child nodes already show.
+ */
+export function compactSnapshot(text: string): string {
+  const lines = text.split("\n").filter((line) => !NAMELESS_CONTAINER.test(line));
+  return lines
+    .filter((line, i) => !repeatsChildren(lines, i))
+    .map((line) => line.replace(LONG_NAME, (m) => `${m.slice(0, 157)}..."`).replace(LONG_HINT, (_m, hint: string) => `hint="${hint.slice(0, 40)}"`))
+    .join("\n");
+}
+
 export interface LeanSurface {
   tools: Tool[];
   instructions: string;

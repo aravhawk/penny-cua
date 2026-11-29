@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { Command } from "commander";
 import { loadConfig, type LoadedConfig } from "../config/load.js";
-import { errorMessage } from "../util/errors.js";
+import { PennyError, errorMessage } from "../util/errors.js";
 import { registerTasksCommand, registerToolsMcpCommand } from "../engine/index.js";
 import type { ConfigInput } from "../config/schema.js";
 import { openVaultForCli } from "../vault/index.js";
@@ -13,6 +13,7 @@ import { register as registerServe } from "./commands/serve.js";
 import { register as registerDoctor } from "./commands/doctor.js";
 import { register as registerInit } from "./commands/init.js";
 import { register as registerInfo } from "./commands/info.js";
+import { register as registerService } from "./commands/service.js";
 import { VERSION } from "../version.js";
 
 const program = new Command("penny-cua")
@@ -41,6 +42,7 @@ try {
   registerDoctor(program, load);
   registerInit(program, load);
   registerInfo(program, load);
+  registerService(program, load);
   registerTasksCommand(program, { load });
   registerVault(program, { config, paths, getVault: async () => openVaultForCli({ paths }) });
   registerToken(program, { config, paths });
@@ -55,5 +57,6 @@ try {
   await program.parseAsync(process.argv);
 } catch (err) {
   console.error(`penny-cua: ${errorMessage(err)}`);
+  if (err instanceof PennyError && err.hint) console.error(`  fix: ${err.hint}`);
   process.exitCode = 1;
 }

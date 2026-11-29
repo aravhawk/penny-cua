@@ -3,6 +3,8 @@ export class PennyError extends Error {
     message: string,
     readonly code: string = "internal",
     readonly status: number = 500,
+    /** What the user can do about it; the CLI prints it under the message. */
+    readonly hint?: string,
   ) {
     super(message);
     this.name = "PennyError";

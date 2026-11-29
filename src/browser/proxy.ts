@@ -4,7 +4,7 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult, type Tool } from "@modelcontextprotocol/sdk/types.js";
 import type { ResolvedBinary } from "./binary.js";
-import { allowedArguments, leanTools } from "./lean.js";
+import { allowedArguments, compactSnapshot, leanTools } from "./lean.js";
 
 export type RedactFn = (text: string) => Promise<string>;
 
@@ -98,7 +98,9 @@ export async function runBrowserProxy(opts: ProxyOptions): Promise<void> {
     }
     const humanize = opts.humanize && (name === "agent_browser_click" || name === "agent_browser_dblclick");
     const result = (await client.callTool({ name, arguments: humanize ? { human: true, ...args } : args })) as CallToolResult;
-    return truncateResult(await redactResult(result, opts.redact), maxChars);
+    const redacted = await redactResult(result, opts.redact);
+    const shaped = lean && name === "agent_browser_snapshot" ? { ...redacted, content: redacted.content.map((part) => (part.type === "text" ? { ...part, text: compactSnapshot(part.text) } : part)) } : redacted;
+    return truncateResult(shaped, maxChars);
   });
   const stdio = new StdioServerTransport();
   const shutdown = async () => {

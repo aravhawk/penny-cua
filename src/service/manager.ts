@@ -1,0 +1,218 @@
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, platform, userInfo } from "node:os";
+import { dirname, join } from "node:path";
+import { PennyError } from "../util/errors.js";
+import { selfCommand } from "../util/self.js";
+import { LAUNCHD_LABEL, SERVICE_NAME, launchdPlist, systemdUnit, type UnitSpec } from "./unit.js";
+
+export interface ExecResult {
+  code: number | null;
+  stdout: string;
+  stderr: string;
+}
+export type Exec = (command: string, args: string[]) => Promise<ExecResult>;
+
+export interface ServiceContext {
+  platform: NodeJS.Platform;
+  home: string;
+  uid: number;
+  user: string;
+  exec: Exec;
+  node: string;
+  /** Built CLI entry (dist/cli/main.js). */
+  cli: string;
+  path: string;
+  /** State directory (`~/.penny-cua`), where the launchd log lives. */
+  stateDir: string;
+  /** Environment to pin in the unit when the state or config location is not the default. */
+  env: Record<string, string>;
+  /** Listen address, for the health probe. */
+  server: { host: string; port: number };
+  fetch?: typeof fetch;
+}
+
+export interface ServiceStatus {
+  supported: boolean;
+  installed: boolean;
+  running: boolean;
+  enabled: boolean;
+  pid?: number;
+  healthy?: boolean;
+  /** Linux: whether the service keeps running with no login session. */
+  linger?: boolean;
+  unitFile: string;
+  detail: string;
+}
+
+export interface InstallResult {
+  unitFile: string;
+  running: boolean;
+  notes: string[];
+}
+
+export function runExec(command: string, args: string[], env: NodeJS.ProcessEnv = process.env): Promise<ExecResult> {
+  return new Promise((resolve) => {
+    const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"], env });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (d: Buffer) => (stdout += d.toString("utf8")));
+    child.stderr.on("data", (d: Buffer) => (stderr += d.toString("utf8")));
+    child.on("error", (err) => resolve({ code: null, stdout, stderr: err.message }));
+    child.on("close", (code) => resolve({ code, stdout, stderr }));
+  });
+}
+
+/** systemctl --user needs the user's bus, which SSH sessions often lack. */
+function userBusEnv(uid: number): NodeJS.ProcessEnv {
+  const runtime = process.env["XDG_RUNTIME_DIR"] ?? `/run/user/${uid}`;
+  return { ...process.env, XDG_RUNTIME_DIR: runtime, DBUS_SESSION_BUS_ADDRESS: process.env["DBUS_SESSION_BUS_ADDRESS"] ?? `unix:path=${runtime}/bus` };
+}
+
+export function defaultServiceContext(opts: { stateDir: string; server: { host: string; port: number }; env?: Record<string, string> }): ServiceContext {
+  const self = selfCommand();
+  const cli = self.args.at(-1) ?? "";
+  if (!cli.endsWith("main.js")) {
+    throw new PennyError("The service needs the built CLI, but penny-cua is running from source", "service_unbuilt", 400, "Run npm run build, then start penny-cua from dist (npm link, or node dist/cli/main.js).");
+  }
+  const uid = process.getuid?.() ?? 0;
+  const env = userBusEnv(uid);
+  return {
+    platform: platform(),
+    home: homedir(),
+    uid,
+    user: userInfo().username,
+    exec: (command, args) => runExec(command, args, env),
+    node: self.command,
+    cli,
+    path: process.env["PATH"] ?? "/usr/local/bin:/usr/bin:/bin",
+    stateDir: opts.stateDir,
+    env: opts.env ?? {},
+    server: opts.server,
+  };
+}
+
+const unitPath = (ctx: ServiceContext): string =>
+  ctx.platform === "darwin" ? join(ctx.home, "Library", "LaunchAgents", `${LAUNCHD_LABEL}.plist`) : join(ctx.home, ".config", "systemd", "user", `${SERVICE_NAME}.service`);
+const logFile = (ctx: ServiceContext): string => join(ctx.stateDir, "logs", "service.log");
+const guiDomain = (ctx: ServiceContext): string => `gui/${ctx.uid}`;
+
+function requireSupported(ctx: ServiceContext): void {
+  if (ctx.platform !== "linux" && ctx.platform !== "darwin") {
+    throw new PennyError(`Background services are not supported on ${ctx.platform}`, "service_unsupported", 400, "Run penny-cua serve under your own process manager.");
+  }
+}
+
+function fail(what: string, res: ExecResult, hint?: string): never {
+  throw new PennyError(`${what}: ${(res.stderr || res.stdout).trim().split("\n")[0] || `exit code ${res.code}`}`, "service_command_failed", 500, hint);
+}
+
+function unitSpec(ctx: ServiceContext, headed: boolean): UnitSpec {
+  return { node: ctx.node, cli: ctx.cli, serveArgs: [headed ? "--headed" : "--headless"], path: ctx.path, home: ctx.home, env: ctx.env, logFile: logFile(ctx) };
+}
+
+async function lingerEnabled(ctx: ServiceContext): Promise<boolean> {
+  const res = await ctx.exec("loginctl", ["show-user", ctx.user, "--property=Linger", "--value"]);
+  return res.code === 0 && res.stdout.trim() === "yes";
+}
+
+async function isHealthy(ctx: ServiceContext): Promise<boolean> {
+  const host = ctx.server.host === "0.0.0.0" || ctx.server.host === "::" ? "127.0.0.1" : ctx.server.host;
+  try {
+    const res = await (ctx.fetch ?? fetch)(`http://${host.includes(":") ? `[${host}]` : host}:${ctx.server.port}/healthz`, { signal: AbortSignal.timeout(2000) });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+/** Write the unit, start it now and on every boot. `headed` lets browser tasks use a desktop session when one exists. */
+export async function installService(ctx: ServiceContext, opts: { headed?: boolean } = {}): Promise<InstallResult> {
+  requireSupported(ctx);
+  const file = unitPath(ctx);
+  const notes: string[] = [];
+  const spec = unitSpec(ctx, opts.headed === true);
+  mkdirSync(dirname(file), { recursive: true });
+  mkdirSync(dirname(logFile(ctx)), { recursive: true, mode: 0o700 });
+  writeFileSync(file, ctx.platform === "darwin" ? launchdPlist(spec) : systemdUnit(spec), { mode: 0o644 });
+
+  if (ctx.platform === "darwin") {
+    await ctx.exec("launchctl", ["bootout", `${guiDomain(ctx)}/${LAUNCHD_LABEL}`]);
+    const boot = await ctx.exec("launchctl", ["bootstrap", guiDomain(ctx), file]);
+    if (boot.code !== 0) fail("launchctl bootstrap failed", boot, "Log in to the Mac desktop (launchd agents need a GUI login session), then retry.");
+    await ctx.exec("launchctl", ["enable", `${guiDomain(ctx)}/${LAUNCHD_LABEL}`]);
+    notes.push("Starts at login. Enable automatic login in System Settings to survive reboots unattended.");
+  } else {
+    const reload = await ctx.exec("systemctl", ["--user", "daemon-reload"]);
+    if (reload.code !== 0) fail("systemctl --user failed", reload, "Log in through a normal session (or run 'loginctl enable-linger' as root for this user) so the user systemd instance is running.");
+    const enable = await ctx.exec("systemctl", ["--user", "enable", "--now", SERVICE_NAME]);
+    if (enable.code !== 0) fail("could not enable the service", enable);
+    if (!(await lingerEnabled(ctx))) {
+      const linger = await ctx.exec("loginctl", ["enable-linger", ctx.user]);
+      notes.push(linger.code === 0 ? "Enabled lingering: the service starts at boot and keeps running after you log out." : `The service stops when you log out and does not start at boot until you run: sudo loginctl enable-linger ${ctx.user}`);
+    }
+  }
+  const status = await serviceStatus(ctx);
+  return { unitFile: file, running: status.running, notes };
+}
+
+export async function uninstallService(ctx: ServiceContext): Promise<{ removed: boolean }> {
+  requireSupported(ctx);
+  const file = unitPath(ctx);
+  if (ctx.platform === "darwin") await ctx.exec("launchctl", ["bootout", `${guiDomain(ctx)}/${LAUNCHD_LABEL}`]);
+  else await ctx.exec("systemctl", ["--user", "disable", "--now", SERVICE_NAME]);
+  const existed = existsSync(file);
+  rmSync(file, { force: true });
+  if (ctx.platform === "linux") await ctx.exec("systemctl", ["--user", "daemon-reload"]);
+  return { removed: existed };
+}
+
+export async function serviceStatus(ctx: ServiceContext): Promise<ServiceStatus> {
+  const unitFile = unitPath(ctx);
+  const supported = ctx.platform === "linux" || ctx.platform === "darwin";
+  const base: ServiceStatus = { supported, installed: existsSync(unitFile), running: false, enabled: false, unitFile, detail: "" };
+  if (!supported) return { ...base, detail: `not supported on ${ctx.platform}` };
+  if (!base.installed) return { ...base, detail: "not installed (penny-cua service install)" };
+
+  if (ctx.platform === "darwin") {
+    const res = await ctx.exec("launchctl", ["print", `${guiDomain(ctx)}/${LAUNCHD_LABEL}`]);
+    if (res.code !== 0) return { ...base, detail: "installed but not loaded (penny-cua service install)" };
+    const running = /state = running/.test(res.stdout);
+    const pid = Number(/\bpid = (\d+)/.exec(res.stdout)?.[1]);
+    const healthy = running ? await isHealthy(ctx) : false;
+    return { ...base, enabled: true, running, ...(pid ? { pid } : {}), healthy, detail: running ? (healthy ? "running" : "running but not answering health checks yet") : "loaded but not running" };
+  }
+
+  const res = await ctx.exec("systemctl", ["--user", "show", SERVICE_NAME, "--property=ActiveState,SubState,MainPID,UnitFileState,NRestarts"]);
+  const props = Object.fromEntries(res.stdout.split("\n").map((line) => line.split("=") as [string, string]).filter(([key]) => key));
+  const running = props["ActiveState"] === "active";
+  const pid = Number(props["MainPID"]);
+  const healthy = running ? await isHealthy(ctx) : false;
+  const restarts = Number(props["NRestarts"] ?? 0);
+  return {
+    ...base,
+    enabled: props["UnitFileState"] === "enabled",
+    running,
+    ...(pid ? { pid } : {}),
+    healthy,
+    linger: await lingerEnabled(ctx),
+    detail: running ? (healthy ? "running" : "running but not answering health checks yet") : `${props["ActiveState"] ?? "unknown"} (${props["SubState"] ?? "?"})${restarts ? `, restarted ${restarts}x` : ""}`,
+  };
+}
+
+export async function restartService(ctx: ServiceContext): Promise<void> {
+  requireSupported(ctx);
+  const res =
+    ctx.platform === "darwin"
+      ? await ctx.exec("launchctl", ["kickstart", "-k", `${guiDomain(ctx)}/${LAUNCHD_LABEL}`])
+      : await ctx.exec("systemctl", ["--user", "restart", SERVICE_NAME]);
+  if (res.code !== 0) fail("could not restart the service", res, "Is it installed? Run: penny-cua service install");
+}
+
+/** The command that prints (and optionally follows) the service log; the CLI runs it with inherited stdio. */
+export function logsCommand(ctx: ServiceContext, opts: { follow?: boolean; lines?: number }): { command: string; args: string[] } {
+  requireSupported(ctx);
+  const lines = String(opts.lines ?? 100);
+  if (ctx.platform === "darwin") return { command: "tail", args: ["-n", lines, ...(opts.follow ? ["-f"] : []), logFile(ctx)] };
+  return { command: "journalctl", args: ["--user", "-u", SERVICE_NAME, "-n", lines, "--no-pager", ...(opts.follow ? ["-f"] : [])] };
+}

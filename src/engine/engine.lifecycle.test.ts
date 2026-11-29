@@ -57,10 +57,10 @@ describe("crash recovery", () => {
     expect(store.readRuntime("task_res").recoveries).toBe(1);
   });
 
-  it("does not recover the same task twice", async () => {
+  it("stops resuming a task after three restarts", async () => {
     const h = harness({ script: { caps: { loadSession: true }, turns: [] } });
     const store = seed(h, "task_loop", "running");
-    store.writeRuntime("task_loop", { sessionId: "s", agent: "mock", resumable: true, recoveries: 1 });
+    store.writeRuntime("task_loop", { sessionId: "s", agent: "mock", resumable: true, recoveries: 3 });
     await h.engine.start();
     expect((await h.engine.getTask("task_loop"))?.status).toBe("failed");
   });
