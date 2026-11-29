@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { SITE_FRIENDLY_SYMBOLS, generatePassphrase, generatePassword, randomBelow } from "./generate.js";
+import { PASSPHRASE_WORDS, SITE_FRIENDLY_SYMBOLS, generatePassphrase, generatePassword, randomBelow } from "./generate.js";
 import { WORDLIST } from "./wordlist.js";
 
 describe("randomBelow", () => {
@@ -57,6 +57,15 @@ describe("generatePassphrase", () => {
     for (const part of parts.slice(0, 6)) expect(words.has(part.toLowerCase())).toBe(true);
     expect(parts[6]).toMatch(/^\d{2}$/);
     expect(phrase).toMatch(/[A-Z]/);
+  });
+  it("never contains the separator inside a word", () => {
+    expect(PASSPHRASE_WORDS.some((word) => word.includes("-"))).toBe(false);
+    expect(PASSPHRASE_WORDS.every((word) => /^[a-z]+$/.test(word))).toBe(true);
+    expect(PASSPHRASE_WORDS.length).toBeGreaterThan(7700);
+    for (const word of ["drop-down", "felt-tip", "t-shirt", "yo-yo"]) expect(PASSPHRASE_WORDS).not.toContain(word);
+  });
+  it("splits back into exactly the requested number of words", () => {
+    for (let i = 0; i < 500; i++) expect(generatePassphrase({ words: 5 }).split("-")).toHaveLength(6);
   });
   it("supports plain mode and a custom word count", () => {
     const phrase = generatePassphrase({ words: 4, separator: " ", policyFriendly: false });

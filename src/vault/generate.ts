@@ -5,6 +5,9 @@ import { WORDLIST } from "./wordlist.js";
 /** Symbols accepted by the vast majority of password forms (no quotes, backslash, brackets, spaces). */
 export const SITE_FRIENDLY_SYMBOLS = "!@#$%^&*-_=+?";
 
+/** The EFF list minus hyphenated entries (drop-down, felt-tip, t-shirt, yo-yo), so a separator never appears inside a word. */
+export const PASSPHRASE_WORDS: readonly string[] = WORDLIST.filter((word) => /^[a-z]+$/.test(word));
+
 const LOWER = "abcdefghijklmnopqrstuvwxyz";
 const UPPER = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 const DIGITS = "0123456789";
@@ -76,7 +79,7 @@ export function generatePassphrase(opts: PassphraseOptions = {}): string {
   if (!Number.isInteger(count) || count < 4 || count > 12) throw new InvalidInputError("Passphrase word count must be an integer in 4..12");
   const friendly = opts.policyFriendly ?? true;
   const words = Array.from({ length: count }, () => {
-    const word = WORDLIST[randomBelow(WORDLIST.length)] as string;
+    const word = PASSPHRASE_WORDS[randomBelow(PASSPHRASE_WORDS.length)] as string;
     return friendly ? word.charAt(0).toUpperCase() + word.slice(1) : word;
   });
   const phrase = words.join(opts.separator ?? "-");
