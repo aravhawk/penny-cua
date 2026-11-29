@@ -1,0 +1,576 @@
+import { existsSync, readdirSync, statSync } from "node:fs";
+import { extname, join } from "node:path";
+import type { SessionUpdate } from "@agentclientprotocol/sdk";
+import type { Config } from "../config/schema.js";
+import {
+  EMPTY_USAGE,
+  type Answer,
+  type ArtifactRef,
+  type NewQuestion,
+  type Redactor,
+  type RunnerContext,
+  type Task,
+  type TaskEventBody,
+  type TaskResult,
+  type TaskStatus,
+  type ToolDefinition,
+  type Usage,
+} from "../types.js";
+import { errorMessage } from "../util/errors.js";
+import type { Logger } from "../util/logger.js";
+import { AcpConnection, AgentProcessError } from "./acp/client.js";
+import { resolveAgentConfig } from "./acp/presets.js";
+import { UsageMeter } from "./acp/usage.js";
+import type { BrowserEnvironment, EngineDeps } from "./deps.js";
+import type { HitlBroker } from "./hitl.js";
+import type { SpendLedger } from "./ledger.js";
+import { buildPrompt } from "./prompt.js";
+import type { TaskStore } from "./store.js";
+import { createBuiltinTools } from "./tools/builtin.js";
+import { defaultRelayCommand } from "./tools/relay-command.js";
+import type { ToolsRpcServer } from "./tools/rpc-server.js";
+
+/** Terminal outcome of one run; `undefined` from {@link TaskRun.execute} means the run was interrupted by shutdown. */
+export interface RunOutcome {
+  status: Exclude<TaskStatus, "queued" | "running" | "waiting_input">;
+  error?: string;
+  result: TaskResult;
+  usage: Usage;
+}
+
+/** Engine services a run needs. */
+export interface RunHost {
+  deps: EngineDeps;
+  store: TaskStore;
+  rpc: ToolsRpcServer;
+  hitl: HitlBroker;
+  ledger: SpendLedger;
+  getTask(id: string): Task | undefined;
+  update(id: string, mutate: (task: Task) => void): Task;
+  emit(id: string, body: TaskEventBody): void;
+}
+
+export interface RunOptions {
+  recovery?: { unansweredQuestion?: string };
+}
+
+const MIME_BY_EXT: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".pdf": "application/pdf",
+  ".json": "application/json",
+  ".csv": "text/csv",
+  ".txt": "text/plain",
+  ".html": "text/html",
+  ".zip": "application/zip",
+};
+const CHUNK_FLUSH_MS = 1000;
+const MAX_EVENT_TEXT = 8000;
+const FINISH_GRACE_MS = 2500;
+const NUDGE = "You stopped without calling finish_task. Call finish_task now with outcome, summary and data (if the task asked for data). Do not browse any further.";
+
+function isFinishCall(title: string | null | undefined, name: string | null | undefined): boolean {
+  return /finish_task/.test(`${title ?? ""} ${name ?? ""}`);
+}
+
+function addUsage(base: Usage, extra: Usage): Usage {
+  return {
+    inputTokens: base.inputTokens + extra.inputTokens,
+    outputTokens: base.outputTokens + extra.outputTokens,
+    cachedTokens: base.cachedTokens + extra.cachedTokens,
+    totalTokens: base.totalTokens + extra.totalTokens,
+    costUsd: base.costUsd + extra.costUsd,
+    costSource: extra.costSource === "unknown" ? base.costSource : extra.costSource,
+    steps: base.steps + extra.steps,
+    toolCalls: base.toolCalls + extra.toolCalls,
+  };
+}
+
+/**
+ * Executes one task: starts the browser environment and the ACP agent, relays tools, enforces
+ * step / time / budget caps, and turns the agent's work into a {@link RunOutcome}.
+ */
+export class TaskRun {
+  private readonly taskId: string;
+  private readonly config: Config;
+  private readonly logger: Logger;
+  private readonly redactor: Redactor;
+  private readonly meter: UsageMeter;
+  private readonly usageBase: Usage;
+  private readonly maxSteps: number;
+  private readonly timeoutMs: number;
+  private readonly budgetUsd: number | undefined;
+  private readonly killGraceMs: number;
+
+  private conn: AcpConnection | undefined;
+  private env: BrowserEnvironment | undefined;
+  private ended: { status: RunOutcome["status"]; error: string } | undefined;
+  private finished: TaskResult | undefined;
+  private interrupted = false;
+  private readonly inbox: string[] = [];
+  private deadline = 0;
+  private deadlineTimer: NodeJS.Timeout | undefined;
+  private forceTimer: NodeJS.Timeout | undefined;
+  private finishWaiters: Array<() => void> = [];
+  private chunk: { role: "agent" | "thought"; text: string } | undefined;
+  private chunkTimer: NodeJS.Timeout | undefined;
+  private currentAgentText = "";
+  private lastAgentMessage = "";
+  private readonly toolInfo = new Map<string, { title: string; kind?: string; status?: string }>();
+  private warnedNoUsage = false;
+
+  constructor(
+    private readonly host: RunHost,
+    task: Task,
+    private readonly opts: RunOptions = {},
+  ) {
+    this.taskId = task.id;
+    this.redactor = host.deps.redactor;
+    this.config = host.deps.config;
+    this.logger = host.deps.logger.child({ task: task.id });
+    const agent = resolveAgentConfig(this.config, task.agent);
+    const runtime = host.store.readRuntime(task.id);
+    const resumeFrom = task.spec.resumeFrom ? host.store.readRuntime(task.spec.resumeFrom) : undefined;
+    const baseline = this.opts.recovery ? (runtime.sessionCostUsd ?? 0) : resumeFrom?.agent === task.agent ? (resumeFrom.sessionCostUsd ?? 0) : 0;
+    this.meter = new UsageMeter(agent.pricing, baseline);
+    this.usageBase = this.opts.recovery ? task.usage : { ...EMPTY_USAGE };
+    const limits = this.config.limits;
+    this.maxSteps = Math.min(task.spec.maxSteps ?? limits.maxSteps, limits.maxSteps);
+    this.timeoutMs = Math.min(task.spec.timeoutSec ?? limits.timeoutSec, limits.timeoutSec) * 1000;
+    const budgets = [task.spec.budgetUsd, limits.budgetUsd].filter((b): b is number => b !== undefined);
+    this.budgetUsd = budgets.length > 0 ? Math.min(...budgets) : undefined;
+    this.killGraceMs = host.deps.killGraceMs ?? 4000;
+  }
+
+  get usage(): Usage {
+    return addUsage(this.usageBase, this.meter.usage);
+  }
+
+  /** Queue a user message; it is sent as an extra prompt once the current turn ends. */
+  enqueueMessage(text: string): void {
+    this.inbox.push(text);
+  }
+
+  /** Push the task deadline out by the time spent waiting for a human. */
+  extendDeadline(ms: number): void {
+    this.deadline += ms;
+  }
+
+  /** Stop the run with a terminal status. The first call wins; ignored once finish_task was accepted. */
+  terminate(status: RunOutcome["status"], error: string): void {
+    if (this.ended || this.finished) return;
+    this.ended = { status, error };
+    this.host.hitl.cancel(this.taskId, error);
+    void this.conn?.cancel();
+    this.forceTimer = setTimeout(() => void this.conn?.close(), this.killGraceMs);
+    this.forceTimer.unref();
+    this.releaseFinishWaiters();
+  }
+
+  /** Stop without touching task state (daemon shutdown); the task stays recoverable on disk. */
+  interrupt(): void {
+    this.interrupted = true;
+    this.host.hitl.cancel(this.taskId, "daemon shutting down");
+    this.releaseFinishWaiters();
+    void this.conn?.close();
+  }
+
+  async captureScreenshot(): Promise<string | undefined> {
+    const driver = this.env?.driver;
+    if (!driver) return undefined;
+    const png = await driver.screenshot();
+    return (await this.saveArtifact({ name: "question.png", kind: "screenshot", mime: "image/png", data: png })).id;
+  }
+
+  async execute(): Promise<RunOutcome | undefined> {
+    const { store } = this.host;
+    let failure: string | undefined;
+    try {
+      const daily = this.config.limits.dailyBudgetUsd;
+      if (daily !== undefined && this.host.ledger.dailyTotal() >= daily) {
+        this.ended = { status: "budget_exceeded", error: `daily budget of $${daily} already used` };
+      } else {
+        await this.runAgent();
+      }
+    } catch (err) {
+      failure = errorMessage(err);
+      this.logger.warn("task run failed", { error: this.redactor.redact(failure) });
+    } finally {
+      this.clearTimers();
+      this.flushChunk();
+      await this.shutdownResources();
+    }
+    if (this.interrupted) return undefined;
+
+    const outcome = this.buildOutcome(failure);
+    try {
+      await this.writeFinalArtifacts(outcome);
+    } catch (err) {
+      this.logger.warn("could not write final artifacts", { error: errorMessage(err) });
+    }
+    const sessionCostUsd = this.meter.sessionCostUsd;
+    if (sessionCostUsd !== undefined) store.writeRuntime(this.taskId, { ...store.readRuntime(this.taskId), sessionCostUsd });
+    return outcome;
+  }
+
+  private async runAgent(): Promise<void> {
+    const { deps, store, rpc } = this.host;
+    const task = this.requireTask();
+    const taskDir = store.ensureDirs(this.taskId);
+    const agent = resolveAgentConfig(this.config, task.agent);
+    const token = rpc.issueToken(this.taskId, this.redactor);
+
+    this.env = await deps.browserFactory({ taskId: this.taskId, spec: task.spec, rpc: { endpoint: rpc.endpoint, token }, taskDir });
+    if (this.ended || this.interrupted) return;
+
+    const ctx = this.createContext(taskDir, this.env);
+    const hooks = {
+      onFinish: (result: TaskResult) => this.acceptFinish(result),
+      onProgress: (text: string) => this.setActivity(text),
+      artifactIds: () => store.listArtifacts(this.taskId).map((a) => a.id),
+    };
+    const tools: ToolDefinition[] = [...createBuiltinTools(ctx, task.spec, hooks), ...(deps.identityToolsFactory?.(ctx) ?? [])];
+    rpc.setTools(this.taskId, tools);
+
+    const relay = deps.relayCommand ?? defaultRelayCommand();
+    const mcpServers = [
+      ...this.env.mcpServers,
+      { name: "penny", command: relay.command, args: relay.args, env: { PENNY_TOOLS_ENDPOINT: rpc.endpoint, PENNY_TOOLS_TOKEN: token } },
+    ];
+
+    const runtime = store.readRuntime(this.taskId);
+    const resumeFrom = task.spec.resumeFrom ? store.readRuntime(task.spec.resumeFrom) : undefined;
+    const restorable = this.opts.recovery ? runtime : resumeFrom?.agent === task.agent ? resumeFrom : undefined;
+    const resume = restorable?.sessionId ? { sessionId: restorable.sessionId, cwd: restorable.sessionCwd ?? taskDir } : undefined;
+
+    const conn = await AcpConnection.open({
+      agent,
+      cwd: taskDir,
+      model: task.spec.model ?? agent.model,
+      logger: this.logger,
+      redact: (t) => this.redactor.redact(t),
+      permission: { policy: agent.permissions, mcpServerNames: mcpServers.map((s) => s.name), taskDir },
+      onUpdate: (update) => this.onUpdate(update),
+      onPermission: (decision, title) => this.host.emit(this.taskId, { type: "log", level: decision.allow ? "debug" : "warn", text: `permission ${decision.allow ? "granted" : "denied"} for "${title}": ${decision.reason}` }),
+      killGraceMs: this.killGraceMs,
+    });
+    this.conn = conn;
+    if (this.ended || this.interrupted) return;
+
+    const session = await conn.startSession({ mcpServers, cwd: taskDir, ...(resume ? { resume } : {}) });
+    const restored = session.mode !== "new";
+    const caps = conn.capabilities;
+    store.writeRuntime(this.taskId, {
+      ...runtime,
+      sessionId: session.sessionId,
+      agent: agent.name,
+      sessionCwd: restored && resume ? resume.cwd : taskDir,
+      resumable: Boolean(caps.sessionCapabilities?.resume) || (agent.supportsLoadSession ?? caps.loadSession ?? false),
+    });
+    this.host.update(this.taskId, (t) => {
+      t.sessionId = session.sessionId;
+    });
+    await conn.applyModel(task.spec.model ?? agent.model, session.configOptions);
+    if (this.ended || this.interrupted) return;
+
+    this.armDeadline();
+    const prev = task.spec.resumeFrom ? this.host.getTask(task.spec.resumeFrom) : undefined;
+    const firstPrompt = buildPrompt({
+      spec: task.spec,
+      limits: { maxSteps: this.maxSteps, timeoutSec: this.timeoutMs / 1000, ...(this.budgetUsd !== undefined ? { budgetUsd: this.budgetUsd } : {}) },
+      skillsDir: this.host.deps.paths.skillsDir,
+      ...(this.env.desktop ? { desktop: this.env.desktop } : {}),
+      ...(prev ? { resume: { taskId: prev.id, prompt: prev.spec.prompt, ...(prev.result ? { summary: prev.result.summary } : {}), sessionRestored: restored } } : {}),
+      ...(this.opts.recovery ? { recovery: this.opts.recovery } : {}),
+    });
+    await this.turnLoop(conn, firstPrompt);
+  }
+
+  private async turnLoop(conn: AcpConnection, first: string): Promise<void> {
+    let prompt = first;
+    let nudged = false;
+    for (;;) {
+      const stop = await this.runTurn(conn, prompt);
+      if (this.ended || this.finished || this.interrupted) return;
+      if (stop !== "end_turn") {
+        this.ended = { status: "failed", error: `agent stopped early (${stop})` };
+        return;
+      }
+      const next = this.inbox.shift();
+      if (next) {
+        prompt = `Message from the user (new instruction, takes priority): ${next}`;
+        continue;
+      }
+      if (nudged) return;
+      nudged = true;
+      this.host.emit(this.taskId, { type: "log", level: "info", text: "agent ended its turn without finish_task; asking it to finish" });
+      prompt = NUDGE;
+    }
+  }
+
+  private async runTurn(conn: AcpConnection, text: string): Promise<string> {
+    const promptPromise = conn.prompt(text).then(
+      (out) => ({ ok: true as const, out }),
+      (error: unknown) => ({ ok: false as const, error }),
+    );
+    const first = await Promise.race([promptPromise, new Promise<"finish">((resolve) => this.finishWaiters.push(() => resolve("finish")))]);
+    let settled = first === "finish" ? undefined : first;
+    if (!settled) {
+      if (this.finished) {
+        const grace = await Promise.race([promptPromise, new Promise<undefined>((r) => setTimeout(() => r(undefined), FINISH_GRACE_MS))]);
+        if (!grace) await conn.cancel();
+        settled = grace ?? (await Promise.race([promptPromise, new Promise<undefined>((r) => setTimeout(() => r(undefined), this.killGraceMs))]));
+      } else {
+        settled = await promptPromise;
+      }
+    }
+    this.flushChunk();
+    this.closeAgentMessage();
+    if (!settled) return "cancelled";
+    if (!settled.ok) {
+      if (this.ended || this.finished || this.interrupted) return "cancelled";
+      throw settled.error instanceof Error ? settled.error : new AgentProcessError(errorMessage(settled.error));
+    }
+    this.applyUsage(this.meter.promptResponse(settled.out.response));
+    return settled.out.stopReason;
+  }
+
+  private onUpdate(update: SessionUpdate): void {
+    switch (update.sessionUpdate) {
+      case "agent_message_chunk":
+      case "agent_thought_chunk": {
+        if (update.content.type !== "text") return;
+        const role = update.sessionUpdate === "agent_message_chunk" ? "agent" : "thought";
+        this.meter.agentText(update.content.text.length);
+        if (role === "agent") this.currentAgentText += update.content.text;
+        else this.closeAgentMessage();
+        this.bufferChunk(role, update.content.text);
+        return;
+      }
+      case "tool_call": {
+        this.flushChunk();
+        this.closeAgentMessage();
+        const title = update.title || update.name || "tool";
+        this.toolInfo.set(update.toolCallId, { title, ...(update.kind ? { kind: update.kind } : {}), status: update.status ?? "pending" });
+        this.host.emit(this.taskId, { type: "tool_call", id: update.toolCallId, title, ...(update.kind ? { kind: update.kind } : {}), status: update.status ?? "pending" });
+        this.setActivity(title);
+        if (isFinishCall(update.title, update.name)) return;
+        const steps = this.meter.toolCall();
+        this.host.update(this.taskId, (t) => {
+          t.usage = this.usage;
+        });
+        if (steps > this.maxSteps) this.terminate("step_limit", `step limit of ${this.maxSteps} tool calls reached`);
+        return;
+      }
+      case "tool_call_update": {
+        const info = this.toolInfo.get(update.toolCallId) ?? { title: update.title ?? update.name ?? "tool" };
+        const title = update.title ?? info.title;
+        if (update.status && update.status !== info.status) {
+          this.toolInfo.set(update.toolCallId, { ...info, title, status: update.status });
+          this.host.emit(this.taskId, { type: "tool_call", id: update.toolCallId, title, ...(info.kind ? { kind: info.kind } : {}), status: update.status });
+        }
+        return;
+      }
+      case "plan": {
+        const text = update.entries.map((e) => `[${e.status}] ${e.content}`).join("; ").slice(0, 1000);
+        this.host.emit(this.taskId, { type: "log", level: "debug", text: `plan: ${text}` });
+        return;
+      }
+      case "usage_update":
+        this.applyUsage(this.meter.usageUpdate({ used: update.used, size: update.size, cost: update.cost ?? null }));
+        return;
+      default:
+        return;
+    }
+  }
+
+  private applyUsage(deltaUsd: number): void {
+    if (deltaUsd > 0) this.host.ledger.add(deltaUsd);
+    const usage = this.usage;
+    this.host.update(this.taskId, (t) => {
+      t.usage = usage;
+    });
+    this.host.emit(this.taskId, { type: "usage", usage });
+    if (this.budgetUsd !== undefined && usage.costUsd >= this.budgetUsd) {
+      this.terminate("budget_exceeded", `task budget of $${this.budgetUsd} reached ($${usage.costUsd.toFixed(4)} spent)`);
+      return;
+    }
+    const daily = this.config.limits.dailyBudgetUsd;
+    if (daily !== undefined && this.host.ledger.dailyTotal() >= daily) {
+      this.terminate("budget_exceeded", `daily budget of $${daily} reached`);
+      return;
+    }
+    if ((this.budgetUsd !== undefined || daily !== undefined) && !this.meter.hasSignal && !this.warnedNoUsage) {
+      this.warnedNoUsage = true;
+      this.logger.warn("budget caps cannot be enforced: the agent reports no usage");
+    }
+  }
+
+  private bufferChunk(role: "agent" | "thought", text: string): void {
+    if (this.chunk && this.chunk.role !== role) this.flushChunk();
+    this.chunk = { role, text: (this.chunk?.text ?? "") + text };
+    this.chunkTimer ??= setTimeout(() => this.flushChunk(), CHUNK_FLUSH_MS);
+    this.chunkTimer.unref();
+  }
+
+  private closeAgentMessage(): void {
+    const text = this.currentAgentText.trim();
+    if (text) this.lastAgentMessage = text;
+    this.currentAgentText = "";
+  }
+
+  private requireTask(): Task {
+    const task = this.host.getTask(this.taskId);
+    if (!task) throw new Error(`task ${this.taskId} vanished`);
+    return task;
+  }
+
+  private flushChunk(): void {
+    clearTimeout(this.chunkTimer);
+    this.chunkTimer = undefined;
+    const chunk = this.chunk;
+    this.chunk = undefined;
+    if (!chunk || !chunk.text.trim()) return;
+    this.host.emit(this.taskId, { type: "message", role: chunk.role, text: chunk.text.slice(0, MAX_EVENT_TEXT) });
+    if (chunk.role === "agent") this.setActivity(chunk.text.trim().split("\n")[0]?.slice(0, 160) ?? "");
+  }
+
+  private setActivity(text: string): void {
+    if (!text) return;
+    this.host.update(this.taskId, (t) => {
+      t.lastActivity = this.redactor.redact(text.slice(0, 200));
+    });
+  }
+
+  private acceptFinish(result: TaskResult): void {
+    if (this.ended || this.finished) return;
+    this.finished = result;
+    this.releaseFinishWaiters();
+  }
+
+  private releaseFinishWaiters(): void {
+    const waiters = this.finishWaiters;
+    this.finishWaiters = [];
+    for (const w of waiters) w();
+  }
+
+  private armDeadline(): void {
+    this.deadline = Date.now() + this.timeoutMs;
+    const tick = (): void => {
+      if (this.host.hitl.pendingQuestion(this.taskId)) {
+        this.deadlineTimer = setTimeout(tick, 1000);
+        this.deadlineTimer.unref();
+        return;
+      }
+      const remaining = this.deadline - Date.now();
+      if (remaining <= 0) {
+        this.terminate("timed_out", `timed out after ${Math.round(this.timeoutMs / 1000)}s of running time`);
+        return;
+      }
+      this.deadlineTimer = setTimeout(tick, Math.min(remaining, 2_147_000_000));
+      this.deadlineTimer.unref();
+    };
+    tick();
+  }
+
+  private clearTimers(): void {
+    clearTimeout(this.deadlineTimer);
+    clearTimeout(this.forceTimer);
+    clearTimeout(this.chunkTimer);
+  }
+
+  private async shutdownResources(): Promise<void> {
+    this.host.hitl.cancel(this.taskId, "task finished");
+    this.host.rpc.revoke(this.taskId);
+    await this.conn?.close().catch((err: unknown) => this.logger.debug("agent close failed", { error: errorMessage(err) }));
+    await this.env?.cleanup().catch((err: unknown) => this.logger.warn("browser cleanup failed", { error: errorMessage(err) }));
+  }
+
+  private buildOutcome(failure: string | undefined): RunOutcome {
+    this.closeAgentMessage();
+    const usage = this.usage;
+    const artifactIds = this.host.store.listArtifacts(this.taskId).map((a) => a.id);
+    const lastText = this.lastAgentMessage.slice(0, 1500);
+    if (this.finished) {
+      const failed = this.finished.outcome === "failure";
+      return {
+        status: failed ? "failed" : "succeeded",
+        ...(failed ? { error: this.finished.summary } : {}),
+        result: this.finished,
+        usage,
+      };
+    }
+    const abort = this.ended ?? (failure ? { status: "failed" as const, error: failure } : undefined);
+    if (abort) {
+      const error = this.redactor.redact(abort.error);
+      return {
+        status: abort.status,
+        error,
+        result: { outcome: "failure", summary: lastText ? `${error}. Last agent message: ${lastText}` : error, artifactIds, error },
+        usage,
+      };
+    }
+    if (!lastText) {
+      const error = "agent ended its turn without a result";
+      return { status: "failed", error, result: { outcome: "failure", summary: error, artifactIds, error }, usage };
+    }
+    return { status: "succeeded", result: { outcome: "success", summary: lastText, artifactIds }, usage };
+  }
+
+  private async writeFinalArtifacts(outcome: RunOutcome): Promise<void> {
+    const { store } = this.host;
+    const downloads = join(store.taskDir(this.taskId), "downloads");
+    if (existsSync(downloads)) {
+      const known = new Set(store.listArtifacts(this.taskId).map((a) => a.path));
+      for (const name of readdirSync(downloads)) {
+        const rel = `downloads/${name}`;
+        if (known.has(rel) || !statSync(join(downloads, name)).isFile()) continue;
+        const ref = store.registerFile(this.taskId, rel, "download", MIME_BY_EXT[extname(name).toLowerCase()] ?? "application/octet-stream");
+        this.host.emit(this.taskId, { type: "artifact", artifact: ref });
+      }
+    }
+    const task = this.requireTask();
+    const finishedAt = new Date().toISOString();
+    const summary = {
+      taskId: this.taskId,
+      status: outcome.status,
+      outcome: outcome.result.outcome,
+      summary: outcome.result.summary,
+      data: outcome.result.data,
+      error: outcome.error,
+      artifactIds: outcome.result.artifactIds,
+      usage: outcome.usage,
+      timing: {
+        createdAt: task.createdAt,
+        startedAt: task.startedAt,
+        finishedAt,
+        durationMs: task.startedAt ? Date.parse(finishedAt) - Date.parse(task.startedAt) : undefined,
+      },
+    };
+    const ref = await this.saveArtifact({ name: "summary.json", kind: "summary", mime: "application/json", data: JSON.stringify(summary, null, 2) });
+    outcome.result.artifactIds = [...outcome.result.artifactIds, ref.id].filter((id, i, all) => all.indexOf(id) === i);
+  }
+
+  private async saveArtifact(input: { name: string; kind: ArtifactRef["kind"]; mime: string; data: Buffer | string }): Promise<ArtifactRef> {
+    const ref = this.host.store.saveArtifact(this.taskId, input);
+    this.host.emit(this.taskId, { type: "artifact", artifact: ref });
+    return ref;
+  }
+
+  private createContext(taskDir: string, env: BrowserEnvironment): RunnerContext {
+    const { deps, hitl } = this.host;
+    return {
+      taskId: this.taskId,
+      config: this.config,
+      vault: deps.vault,
+      browser: env.driver,
+      redactor: this.redactor,
+      ask: (question: NewQuestion): Promise<Answer> => hitl.ask(this.taskId, question),
+      saveArtifact: (input) => this.saveArtifact(input),
+      log: (level, text) => this.host.emit(this.taskId, { type: "log", level, text }),
+      taskDir,
+    };
+  }
+}

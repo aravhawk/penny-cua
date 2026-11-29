@@ -1,0 +1,165 @@
+import { z } from "zod";
+import type { RunnerContext, TaskResult, TaskSpec, ToolDefinition, ToolResult } from "../../types.js";
+import { errorMessage } from "../../util/errors.js";
+import { QuestionCancelledError, QuestionTimeoutError } from "../hitl.js";
+import { validateLoose } from "./json-schema.js";
+
+export interface BuiltinHooks {
+  /** Called once with an accepted result; ends the run. */
+  onFinish(result: TaskResult): void;
+  onProgress(text: string): void;
+  /** Ids of artifacts that exist for the task. */
+  artifactIds(): string[];
+}
+
+const MAX_SCHEMA_REJECTIONS = 2;
+const MIME_BY_EXT: Record<string, string> = {
+  json: "application/json",
+  csv: "text/csv",
+  md: "text/markdown",
+  html: "text/html",
+  txt: "text/plain",
+  xml: "application/xml",
+};
+
+function text(value: string, isError = false): ToolResult {
+  return { content: [{ type: "text", text: value }], ...(isError ? { isError: true } : {}) };
+}
+
+function coerceData(data: unknown, schema: Record<string, unknown> | undefined): unknown {
+  if (typeof data !== "string" || !schema) return data;
+  const trimmed = data.trim();
+  if (!/^[[{]/.test(trimmed)) return data;
+  try {
+    return JSON.parse(trimmed) as unknown;
+  } catch {
+    return data;
+  }
+}
+
+/**
+ * Tools every task gets: ask_human, finish_task, save_artifact, take_screenshot_artifact and
+ * report_progress. They are served to the agent through the "penny" MCP relay.
+ */
+export function createBuiltinTools(ctx: RunnerContext, spec: TaskSpec, hooks: BuiltinHooks): ToolDefinition[] {
+  let schemaRejections = 0;
+  let finished = false;
+
+  const askHuman: ToolDefinition = {
+    name: "ask_human",
+    description:
+      "Pause and ask the human (or the calling agent) for something only they can provide: a 2FA/SMS/email code you cannot read yourself, " +
+      "'tap Yes on your phone' style approvals, a choice between options, or missing information. Blocks until answered. Never ask for passwords or card numbers.",
+    input: {
+      kind: z.enum(["code", "approval", "choice", "text"]).describe("code: a one-time code; approval: a physical step the human does (answer: done/cannot); choice: pick one of options; text: free text"),
+      prompt: z.string().min(3).max(1000).describe("What you need, in one or two short sentences. Never include secrets."),
+      options: z.array(z.string().min(1).max(200)).max(12).optional().describe("Required for kind=choice"),
+      timeout_sec: z.number().int().min(10).max(86_400).optional(),
+      include_screenshot: z.boolean().optional().describe("Attach a screenshot of the page to help the human"),
+    },
+    async handler(args) {
+      const kind = args["kind"] as "code" | "approval" | "choice" | "text";
+      const options = args["options"] as string[] | undefined;
+      if (kind === "choice" && (!options || options.length < 2)) return text("kind=choice needs at least two options", true);
+      try {
+        const answer = await ctx.ask({
+          kind,
+          prompt: String(args["prompt"]),
+          ...(options ? { options } : {}),
+          ...(typeof args["timeout_sec"] === "number" ? { timeoutSec: args["timeout_sec"] } : {}),
+          ...(args["include_screenshot"] === true ? { includeScreenshot: true } : {}),
+        });
+        if (kind === "approval") return text(answer.value === "done" || answer.value === "approved" ? "The human completed the step." : "The human says they cannot do it.");
+        return text(`Answer: ${answer.value}`);
+      } catch (err) {
+        if (err instanceof QuestionTimeoutError) return text(`No answer within ${err.timeoutSec}s. Continue without it, or call finish_task with outcome "failure" or "partial" explaining what you needed.`, true);
+        if (err instanceof QuestionCancelledError) return text(`The question was cancelled: ${err.message}`, true);
+        return text(`Could not ask: ${errorMessage(err)}`, true);
+      }
+    },
+  };
+
+  const finishTask: ToolDefinition = {
+    name: "finish_task",
+    description:
+      "Call exactly once when the task is done or cannot be completed. Ends the run. summary: what happened in 1-3 sentences. data: the extracted result as JSON" +
+      (spec.outputSchema ? " matching the required output schema." : " (only if the task asked for data)."),
+    input: {
+      outcome: z.enum(["success", "failure", "partial"]),
+      summary: z.string().min(1).max(4000),
+      data: z.unknown().optional(),
+      artifact_ids: z.array(z.string()).max(50).optional().describe("Ids of saved artifacts the caller should look at"),
+    },
+    async handler(args) {
+      if (finished) return text("The task is already finished.");
+      const data = coerceData(args["data"], spec.outputSchema);
+      if (spec.outputSchema && args["outcome"] === "success") {
+        const issues = data === undefined ? ["$: data is required"] : validateLoose(spec.outputSchema, data);
+        if (issues.length > 0 && schemaRejections < MAX_SCHEMA_REJECTIONS) {
+          schemaRejections += 1;
+          return text(`data does not match the output schema: ${issues.join("; ")}. Fix it and call finish_task again.`, true);
+        }
+        if (issues.length > 0) ctx.log("warn", `finish_task data does not match outputSchema: ${issues.join("; ")}`);
+      }
+      const known = new Set(hooks.artifactIds());
+      const requested = (args["artifact_ids"] as string[] | undefined) ?? [];
+      const artifactIds = requested.filter((id) => known.has(id));
+      finished = true;
+      hooks.onFinish({
+        outcome: args["outcome"] as TaskResult["outcome"],
+        summary: String(args["summary"]),
+        ...(data !== undefined ? { data } : {}),
+        artifactIds,
+        ...(args["outcome"] === "failure" ? { error: String(args["summary"]) } : {}),
+      });
+      const dropped = requested.length - artifactIds.length;
+      return text(dropped > 0 ? `Task finished. ${dropped} unknown artifact id(s) were ignored.` : "Task finished. Stop now.");
+    },
+  };
+
+  const saveArtifact: ToolDefinition = {
+    name: "save_artifact",
+    description: "Save named text or JSON (extracted data, a table, notes) as a task artifact. Returns the artifact id; pass ids to finish_task.",
+    input: {
+      name: z.string().min(1).max(100).describe("File name, e.g. results.json"),
+      content: z.string().max(2_000_000).optional().describe("Text content"),
+      data: z.unknown().optional().describe("JSON value (used when content is omitted)"),
+      mime: z.string().max(100).optional(),
+    },
+    async handler(args) {
+      const name = String(args["name"]);
+      const content = args["content"];
+      const fromData = typeof content !== "string";
+      if (fromData && args["data"] === undefined) return text("Provide content or data", true);
+      const ext = name.split(".").pop()?.toLowerCase() ?? "";
+      const mime = typeof args["mime"] === "string" ? args["mime"] : fromData ? "application/json" : (MIME_BY_EXT[ext] ?? "text/plain");
+      const payload = fromData ? JSON.stringify(args["data"], null, 2) : content;
+      const ref = await ctx.saveArtifact({ name, kind: fromData ? "data" : "file", mime, data: payload });
+      return text(`Saved artifact ${ref.id} (${ref.name}, ${ref.bytes} bytes)`);
+    },
+  };
+
+  const screenshot: ToolDefinition = {
+    name: "take_screenshot_artifact",
+    description: "Save a screenshot of the current page as an artifact (evidence for the caller). Does not return the image; use snapshots to read the page.",
+    input: { name: z.string().max(100).optional() },
+    async handler(args) {
+      const png = await ctx.browser.screenshot();
+      const name = typeof args["name"] === "string" && args["name"] ? args["name"] : "screenshot.png";
+      const ref = await ctx.saveArtifact({ name: name.endsWith(".png") ? name : `${name}.png`, kind: "screenshot", mime: "image/png", data: png });
+      return text(`Saved screenshot artifact ${ref.id}`);
+    },
+  };
+
+  const reportProgress: ToolDefinition = {
+    name: "report_progress",
+    description: "Optional one-line status for the caller (for example 'logged in, opening billing page'). Cheap; use at most every few steps.",
+    input: { message: z.string().min(1).max(200) },
+    async handler(args) {
+      hooks.onProgress(String(args["message"]));
+      return text("ok");
+    },
+  };
+
+  return [askHuman, finishTask, saveArtifact, screenshot, reportProgress];
+}

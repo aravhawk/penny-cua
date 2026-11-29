@@ -1,0 +1,163 @@
+import { randomBytes } from "node:crypto";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import { z } from "zod";
+import type { Redactor, ToolDefinition, ToolResult } from "../../types.js";
+import type { Logger } from "../../util/logger.js";
+import { errorMessage } from "../../util/errors.js";
+import { readJsonObject, sendJson as send } from "../../util/http.js";
+import { sha256Hex } from "../../util/hash.js";
+
+const MAX_BODY_BYTES = 8 * 1024 * 1024;
+
+/** Tool description as served to the stdio relay (JSON Schema instead of zod). */
+export interface RpcToolInfo {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+}
+
+interface Registration {
+  taskId: string;
+  tools: Map<string, ToolDefinition>;
+  redactor: Redactor;
+}
+
+function toInfo(tool: ToolDefinition): RpcToolInfo {
+  const schema = z.toJSONSchema(z.object(tool.input), { io: "input", unrepresentable: "any" }) as Record<string, unknown>;
+  delete schema["$schema"];
+  return { name: tool.name, description: tool.description, inputSchema: schema };
+}
+
+function errorResult(text: string): ToolResult {
+  return { content: [{ type: "text", text }], isError: true };
+}
+
+/**
+ * Loopback-only HTTP server that exposes each running task's tools to the stdio relay
+ * (`penny-cua tools-mcp`) and to the redacting browser proxy.
+ *
+ * Security: binds 127.0.0.1 on a random port, requires `Authorization: Bearer <token>` where every
+ * task has its own random token (stored hashed), rejects requests carrying an Origin header or a
+ * non-loopback Host (DNS rebinding), and redacts every tool result before it leaves the process.
+ *
+ * Routes: `GET /tools`, `POST /call {name, arguments}`, `POST /redact {text}`.
+ */
+export class ToolsRpcServer {
+  private server: Server | undefined;
+  private port = 0;
+  private readonly byHash = new Map<string, Registration>();
+  private readonly byTask = new Map<string, string>();
+
+  constructor(private readonly logger: Logger) {}
+
+  async start(): Promise<void> {
+    if (this.server) return;
+    const server = createServer((req, res) => {
+      this.handle(req, res).catch((err: unknown) => {
+        this.logger.error("tools rpc handler failed", { error: errorMessage(err) });
+        if (!res.headersSent) send(res, 500, { error: "internal error" });
+      });
+    });
+    server.requestTimeout = 0;
+    server.headersTimeout = 30_000;
+    server.keepAliveTimeout = 5_000;
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", () => resolve());
+    });
+    this.port = (server.address() as AddressInfo).port;
+    this.server = server;
+  }
+
+  get endpoint(): string {
+    if (!this.server) throw new Error("tools rpc server not started");
+    return `http://127.0.0.1:${this.port}`;
+  }
+
+  /** Create (or replace) the token for a task. Tools are attached later with {@link setTools}. */
+  issueToken(taskId: string, redactor: Redactor): string {
+    this.revoke(taskId);
+    const token = randomBytes(24).toString("base64url");
+    const hash = sha256Hex(token);
+    this.byHash.set(hash, { taskId, tools: new Map(), redactor });
+    this.byTask.set(taskId, hash);
+    return token;
+  }
+
+  setTools(taskId: string, tools: ToolDefinition[]): void {
+    const reg = this.registration(taskId);
+    if (!reg) throw new Error(`no token issued for task ${taskId}`);
+    reg.tools = new Map(tools.map((t) => [t.name, t]));
+  }
+
+  revoke(taskId: string): void {
+    const hash = this.byTask.get(taskId);
+    if (hash) this.byHash.delete(hash);
+    this.byTask.delete(taskId);
+  }
+
+  async stop(): Promise<void> {
+    const server = this.server;
+    this.server = undefined;
+    this.byHash.clear();
+    this.byTask.clear();
+    if (!server) return;
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+
+  private registration(taskId: string): Registration | undefined {
+    const hash = this.byTask.get(taskId);
+    return hash ? this.byHash.get(hash) : undefined;
+  }
+
+  private authenticate(req: IncomingMessage): Registration | undefined {
+    const header = req.headers.authorization ?? "";
+    const match = /^Bearer (.+)$/.exec(header);
+    if (!match?.[1]) return undefined;
+    return this.byHash.get(sha256Hex(match[1]));
+  }
+
+  private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const host = (req.headers.host ?? "").toLowerCase();
+    if (req.headers.origin !== undefined || (host !== `127.0.0.1:${this.port}` && host !== `localhost:${this.port}`)) {
+      return send(res, 403, { error: "forbidden" });
+    }
+    const reg = this.authenticate(req);
+    if (!reg) return send(res, 401, { error: "unauthorized" });
+    const route = `${req.method} ${(req.url ?? "").split("?")[0]}`;
+
+    if (route === "GET /tools") return send(res, 200, { tools: [...reg.tools.values()].map(toInfo) });
+
+    if (route === "POST /redact") {
+      const body = await readJsonObject(req, MAX_BODY_BYTES);
+      if (typeof body.text !== "string") return send(res, 400, { error: "text must be a string" });
+      return send(res, 200, { text: reg.redactor.redact(body.text) });
+    }
+
+    if (route === "POST /call") {
+      const body = await readJsonObject(req, MAX_BODY_BYTES);
+      if (typeof body.name !== "string") return send(res, 400, { error: "name must be a string" });
+      return send(res, 200, await this.call(reg, body.name, body.arguments));
+    }
+
+    return send(res, 404, { error: "not found" });
+  }
+
+  private async call(reg: Registration, name: string, rawArgs: unknown): Promise<ToolResult> {
+    const tool = reg.tools.get(name);
+    if (!tool) return errorResult(`Unknown tool "${name}". Available: ${[...reg.tools.keys()].join(", ")}`);
+    const parsed = z.object(tool.input).safeParse(rawArgs ?? {});
+    if (!parsed.success) {
+      const issues = parsed.error.issues.map((i) => `${i.path.join(".") || "arguments"}: ${i.message}`).join("; ");
+      return errorResult(reg.redactor.redact(`Invalid arguments for ${name}: ${issues}`));
+    }
+    try {
+      return reg.redactor.redactValue(await tool.handler(parsed.data as Record<string, unknown>));
+    } catch (err) {
+      this.logger.warn("tool handler threw", { task: reg.taskId, tool: name, error: reg.redactor.redact(errorMessage(err)) });
+      return errorResult(reg.redactor.redact(`${name} failed: ${errorMessage(err)}`));
+    }
+  }
+}
