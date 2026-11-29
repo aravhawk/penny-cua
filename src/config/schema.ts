@@ -1,0 +1,183 @@
+import { z } from "zod";
+
+/** A value that is either a literal, an env var reference, or a vault reference. */
+const secretRef = z.union([
+  z.string(),
+  z.object({ env: z.string() }),
+  z.object({ vault: z.string(), field: z.string().optional() }),
+]);
+export type SecretRef = z.infer<typeof secretRef>;
+
+const agentShape = {
+  /** Executable that speaks ACP over stdio. */
+  command: z.string(),
+  args: z.array(z.string()),
+  /** Extra env (merged over a minimal allowlisted base env; never inherits PENNY_CUA_* or vault secrets). */
+  env: z.record(z.string(), z.string()),
+  /** Default model. How it is applied depends on `modelSelect`. */
+  model: z.string().optional(),
+  /**
+   * How to apply a model: "session-config" (ACP session config option / set_model), "env:NAME"
+   * (set env var), "arg:--flag" (append CLI flag + value), or "none".
+   */
+  modelSelect: z.string(),
+  /** ACP auth method id to authenticate with when the agent requires it. */
+  authMethod: z.string().optional(),
+  /** Pricing used to estimate cost when the agent reports tokens but not dollars (USD per million tokens). */
+  pricing: z.object({ inputPerMTok: z.number(), outputPerMTok: z.number(), cachedPerMTok: z.number().optional() }).optional(),
+  /** Whether the agent supports ACP session/load (resume across processes). Detected at runtime when omitted. */
+  supportsLoadSession: z.boolean().optional(),
+  /** Permission policy for ACP session/request_permission. Browser/desktop/penny tools are always allowed. */
+  permissions: z.enum(["allow-computer-use", "allow-all", "deny-all"]),
+  /** Provider family for scheduling hints, e.g. "deepseek". */
+  provider: z.string().optional(),
+};
+
+export const agentConfig = z.object({
+  ...agentShape,
+  args: agentShape.args.default([]),
+  env: agentShape.env.default({}),
+  modelSelect: agentShape.modelSelect.default("session-config"),
+  permissions: agentShape.permissions.default("allow-computer-use"),
+});
+/** A user override of a preset: every field optional and, unlike `agentConfig.partial()`, with no defaults, so unset fields keep the preset's values. */
+const agentConfigOverride = z.object(agentShape).partial();
+export type AgentConfig = z.infer<typeof agentConfig>;
+
+const limitsConfig = z.object({
+  maxConcurrent: z.number().int().min(1).default(1),
+  maxQueued: z.number().int().min(1).default(50),
+  maxSteps: z.number().int().min(1).default(80),
+  timeoutSec: z.number().int().min(10).default(1200),
+  /** Max wall time a task may sit in waiting_input before failing. */
+  questionTimeoutSec: z.number().int().min(10).default(1800),
+  /** Per-task default USD cap. Undefined = no cap. */
+  budgetUsd: z.number().positive().optional(),
+  /** Rolling daily USD cap across all tasks. */
+  dailyBudgetUsd: z.number().positive().optional(),
+});
+
+const browserConfig = z.object({
+  headless: z.boolean().default(false),
+  /** Chromium/Chrome binary. Auto-detected (chromium, chromium-browser, google-chrome) when omitted; required on arm64 if not on PATH. */
+  executablePath: z.string().optional(),
+  /** Display for headed mode (e.g. ":0" or Wayland socket handled by the browser). Auto when omitted. */
+  display: z.string().optional(),
+  /** Stealth/fingerprint-sane defaults: real UA, no automation flags, sane viewport. */
+  stealth: z.boolean().default(true),
+  userAgent: z.string().optional(),
+  viewport: z.object({ width: z.number().int(), height: z.number().int() }).default({ width: 1366, height: 800 }),
+  locale: z.string().default("en-US"),
+  /** Extra Chromium flags. */
+  args: z.array(z.string()).default([]),
+  /** Click with a human-like pointer path and timing (agent-browser's `human` mode). */
+  humanize: z.boolean().default(true),
+  proxy: z.string().optional(),
+});
+
+const desktopConfig = z.object({
+  /** "auto": enable when agent-desktop is installed and the platform supports it. */
+  enabled: z.union([z.boolean(), z.literal("auto")]).default("auto"),
+  command: z.string().default("agent-desktop"),
+});
+
+const serverConfig = z.object({
+  host: z.string().default("127.0.0.1"),
+  port: z.number().int().min(1).max(65535).default(8787),
+  /** Public base URL when behind a tunnel (used in OAuth metadata and pairing output). */
+  publicUrl: z.string().url().optional(),
+  /** Trust X-Forwarded-For / CF-Connecting-IP from the tunnel for rate limiting and lockout. */
+  trustProxy: z.boolean().default(false),
+  maxBodyBytes: z.number().int().default(1_048_576),
+  /** Hard cap per HTTP request (long-poll tools use their own bounded wait). */
+  requestTimeoutMs: z.number().int().default(120_000),
+  /** Allowed Origin / Host headers (DNS rebinding protection). Empty = same-host only. */
+  allowedHosts: z.array(z.string()).default([]),
+  rateLimit: z.object({ windowSec: z.number().int().default(60), max: z.number().int().default(120) }).default({ windowSec: 60, max: 120 }),
+  lockout: z
+    .object({ maxFailures: z.number().int().default(5), windowSec: z.number().int().default(300), lockSec: z.number().int().default(900) })
+    .default({ maxFailures: 5, windowSec: 300, lockSec: 900 }),
+  /** Default token lifetime in days (0 = no expiry). */
+  tokenTtlDays: z.number().int().min(0).default(90),
+  oauth: z.object({ enabled: z.boolean().default(false), pairingCodeTtlSec: z.number().int().default(300) }).default({ enabled: false, pairingCodeTtlSec: 300 }),
+});
+
+const notifierConfig = z.object({
+  telegram: z.object({ botToken: secretRef, chatId: z.union([z.string(), z.number()]).transform(String), allowedUserIds: z.array(z.union([z.string(), z.number()]).transform(String)).default([]) }).optional(),
+  discord: z.object({ webhookUrl: secretRef, botToken: secretRef.optional(), channelId: z.string().optional(), allowedUserIds: z.array(z.string()).default([]) }).optional(),
+});
+
+const captchaProviderConfig = z.object({
+  kind: z.enum(["capsolver", "2captcha", "anticaptcha", "custom"]),
+  apiKey: secretRef,
+  /** Only for kind=custom: base URL of a CapSolver-compatible API. */
+  baseUrl: z.string().url().optional(),
+});
+
+const captchaConfig = z.object({
+  /** Built-in attempt (agent + vision) tries this many times before escalating. */
+  builtinAttempts: z.number().int().min(0).default(2),
+  providers: z.array(captchaProviderConfig).default([]),
+  /** Ask a human when everything else failed. */
+  hitlFallback: z.boolean().default(true),
+  maxSpendUsd: z.number().positive().optional(),
+});
+
+const emailConfig = z.object({
+  imap: z
+    .object({ host: z.string(), port: z.number().int().default(993), secure: z.boolean().default(true), user: z.string(), password: secretRef, mailbox: z.string().default("INBOX") })
+    .optional(),
+  gmail: z.object({ clientId: secretRef, clientSecret: secretRef, refreshToken: secretRef, user: z.string().default("me") }).optional(),
+});
+
+const scheduleConfig = z.object({
+  /** DeepSeek peak windows are 01-04 and 06-10 UTC on weekdays; off-peak is cheaper. */
+  offPeak: z
+    .object({
+      /** "hint": only report/advise; "defer": tasks with scheduleHint=off_peak wait for the window. */
+      mode: z.enum(["off", "hint", "defer"]).default("hint"),
+      peakWindowsUtc: z.array(z.object({ startHour: z.number().int(), endHour: z.number().int() })).default([
+        { startHour: 1, endHour: 4 },
+        { startHour: 6, endHour: 10 },
+      ]),
+      peakWeekdaysOnly: z.boolean().default(true),
+      /** Max deferral. */
+      maxDelaySec: z.number().int().default(6 * 3600),
+    })
+    .default({ mode: "hint", peakWindowsUtc: [{ startHour: 1, endHour: 4 }, { startHour: 6, endHour: 10 }], peakWeekdaysOnly: true, maxDelaySec: 6 * 3600 }),
+  /** Recurring tasks (5-field cron, evaluated in `timezone`). Only run while `serve` is running. */
+  cron: z
+    .array(z.object({ name: z.string(), cron: z.string(), timezone: z.string().default("UTC"), task: z.object({ prompt: z.string() }).passthrough(), enabled: z.boolean().default(true) }))
+    .default([]),
+});
+
+const callbackConfig = z.object({
+  /** Default webhook for tasks without callbackUrl. */
+  url: z.string().url().optional(),
+  secret: secretRef.optional(),
+  timeoutMs: z.number().int().default(10_000),
+  retries: z.number().int().default(3),
+  /** Hostnames exempt from the SSRF private-address guard (e.g. an internal webhook receiver). */
+  allowedHosts: z.array(z.string()).default([]),
+});
+
+export const configSchema = z.object({
+  defaultAgent: z.string().default("command-code"),
+  /** Merged over built-in presets (src/engine/acp/presets.ts). */
+  agents: z.record(z.string(), agentConfigOverride).default({}),
+  limits: limitsConfig.default(limitsConfig.parse({})),
+  browser: browserConfig.default(browserConfig.parse({})),
+  desktop: desktopConfig.default(desktopConfig.parse({})),
+  server: serverConfig.default(serverConfig.parse({})),
+  notifiers: notifierConfig.default({}),
+  captcha: captchaConfig.default(captchaConfig.parse({})),
+  email: emailConfig.default({}),
+  schedule: scheduleConfig.default(scheduleConfig.parse({})),
+  callbacks: callbackConfig.default(callbackConfig.parse({})),
+  /** Where state lives. Env PENNY_CUA_HOME overrides. */
+  home: z.string().optional(),
+  logLevel: z.enum(["debug", "info", "warn", "error"]).default("info"),
+});
+
+export type Config = z.infer<typeof configSchema>;
+export type ConfigInput = z.input<typeof configSchema>;

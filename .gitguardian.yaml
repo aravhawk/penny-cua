@@ -1,0 +1,7 @@
+version: 2
+# Tests use deliberately fake passwords, tokens and seeds to prove that real ones never leak.
+# Real scanning stays on for src/, deploy/, examples/ and everything else.
+secret:
+  ignored_paths:
+    - "**/*.test.ts"
+    - "tests/**"
