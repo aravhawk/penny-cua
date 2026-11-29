@@ -156,6 +156,16 @@ const scheduleConfig = z.object({
     .default([]),
 });
 
+const updateConfig = z.object({
+  /** "stable": the newest release (npm latest, or the newest v* tag for a git checkout). "edge": the newest commit or pre-release. */
+  channel: z.enum(["stable", "edge"]).default("stable"),
+  /** Stay on this version (npm) or tag, branch or commit (git). */
+  pin: z.string().optional(),
+  intervalHours: z.number().min(1).default(24),
+  /** "require" refuses releases whose signature or provenance cannot be verified; "auto" refuses only the ones that fail verification. */
+  verify: z.enum(["auto", "require"]).default("auto"),
+});
+
 const callbackConfig = z.object({
   /** Default webhook for tasks without callbackUrl. */
   url: z.string().url().optional(),
@@ -179,6 +189,9 @@ export const configSchema = z.object({
   email: emailConfig.default({}),
   schedule: scheduleConfig.default(scheduleConfig.parse({})),
   callbacks: callbackConfig.default(callbackConfig.parse({})),
+  /** The daemon updates itself between tasks and restarts. Set false to update by hand with `penny-cua update`. */
+  autoUpdate: z.boolean().default(true),
+  update: updateConfig.default(updateConfig.parse({})),
   /** Where state lives. Env PENNY_CUA_HOME overrides. */
   home: z.string().optional(),
   logLevel: z.enum(["debug", "info", "warn", "error"]).default("info"),

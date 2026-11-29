@@ -1,16 +1,11 @@
-import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, platform, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { PennyError } from "../util/errors.js";
+import { runExec, type ExecResult } from "../util/exec.js";
 import { selfCommand } from "../util/self.js";
 import { LAUNCHD_LABEL, SERVICE_NAME, launchdPlist, systemdUnit, type UnitSpec } from "./unit.js";
 
-export interface ExecResult {
-  code: number | null;
-  stdout: string;
-  stderr: string;
-}
 export type Exec = (command: string, args: string[]) => Promise<ExecResult>;
 
 export interface ServiceContext {
@@ -51,18 +46,6 @@ export interface InstallResult {
   notes: string[];
 }
 
-export function runExec(command: string, args: string[], env: NodeJS.ProcessEnv = process.env): Promise<ExecResult> {
-  return new Promise((resolve) => {
-    const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"], env });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.on("data", (d: Buffer) => (stdout += d.toString("utf8")));
-    child.stderr.on("data", (d: Buffer) => (stderr += d.toString("utf8")));
-    child.on("error", (err) => resolve({ code: null, stdout, stderr: err.message }));
-    child.on("close", (code) => resolve({ code, stdout, stderr }));
-  });
-}
-
 /** systemctl --user needs the user's bus, which SSH sessions often lack. */
 function userBusEnv(uid: number): NodeJS.ProcessEnv {
   const runtime = process.env["XDG_RUNTIME_DIR"] ?? `/run/user/${uid}`;
@@ -82,7 +65,7 @@ export function defaultServiceContext(opts: { stateDir: string; server: { host: 
     home: homedir(),
     uid,
     user: userInfo().username,
-    exec: (command, args) => runExec(command, args, env),
+    exec: (command, args) => runExec(command, args, { env }),
     node: self.command,
     cli,
     path: process.env["PATH"] ?? "/usr/local/bin:/usr/bin:/bin",
@@ -108,7 +91,7 @@ function fail(what: string, res: ExecResult, hint?: string): never {
 }
 
 function unitSpec(ctx: ServiceContext, headed: boolean): UnitSpec {
-  return { node: ctx.node, cli: ctx.cli, serveArgs: [headed ? "--headed" : "--headless"], path: ctx.path, home: ctx.home, env: ctx.env, logFile: logFile(ctx) };
+  return { node: ctx.node, cli: ctx.cli, serveArgs: [headed ? "--headed" : "--headless"], path: ctx.path, home: ctx.home, env: { ...ctx.env, PENNY_CUA_SERVICE: "1" }, logFile: logFile(ctx) };
 }
 
 async function lingerEnabled(ctx: ServiceContext): Promise<boolean> {

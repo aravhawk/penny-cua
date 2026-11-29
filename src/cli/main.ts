@@ -14,6 +14,7 @@ import { register as registerDoctor } from "./commands/doctor.js";
 import { register as registerInit } from "./commands/init.js";
 import { register as registerInfo } from "./commands/info.js";
 import { register as registerService } from "./commands/service.js";
+import { register as registerUpdate } from "./commands/update.js";
 import { VERSION } from "../version.js";
 
 const program = new Command("penny-cua")
@@ -43,6 +44,7 @@ try {
   registerInit(program, load);
   registerInfo(program, load);
   registerService(program, load);
+  registerUpdate(program, load);
   registerTasksCommand(program, { load });
   registerVault(program, { config, paths, getVault: async () => openVaultForCli({ paths }) });
   registerToken(program, { config, paths });
