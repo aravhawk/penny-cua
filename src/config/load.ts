@@ -32,6 +32,11 @@ function mergeConfig(base: Record<string, unknown>, over: Record<string, unknown
 
 const HEADLESS_ENV: Record<string, boolean | "auto"> = { "1": true, true: true, "0": false, false: false, auto: "auto" };
 
+/** The config file exactly as written (comments stripped), or an empty object when there is none. */
+export function readRawConfig(file: string): Record<string, unknown> {
+  return existsSync(file) ? (parseJsonc(readFileSync(file, "utf8")) as Record<string, unknown>) : {};
+}
+
 export function loadConfig(opts: { file?: string; home?: string; overrides?: ConfigInput } = {}): LoadedConfig {
   const home = pennyHome(opts.home);
   const p = paths(home);
