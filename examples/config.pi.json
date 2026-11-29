@@ -1,0 +1,12 @@
+{
+  // Raspberry Pi 5 8GB, Raspberry Pi OS (Debian arm64, labwc/Wayland), headed Chromium visible in Pi Connect.
+  "defaultAgent": "command-code",
+  "limits": { "maxConcurrent": 1, "maxSteps": 60, "timeoutSec": 900, "budgetUsd": 0.25, "dailyBudgetUsd": 2 },
+  "browser": { "headless": false, "executablePath": "/usr/bin/chromium" },
+  "desktop": { "enabled": "auto" },
+  "server": { "host": "127.0.0.1", "port": 8787, "publicUrl": "https://penny.example.com", "trustProxy": true, "allowedHosts": ["penny.example.com"] },
+  "schedule": { "offPeak": { "mode": "hint" } },
+  "notifiers": {
+    "telegram": { "botToken": { "env": "PENNY_TELEGRAM_TOKEN" }, "chatId": "123456789", "allowedUserIds": ["123456789"] }
+  }
+}

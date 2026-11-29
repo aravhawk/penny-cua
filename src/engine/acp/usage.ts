@@ -1,0 +1,145 @@
+import type { AgentConfig } from "../../config/schema.js";
+import { EMPTY_USAGE, type Usage } from "../../types.js";
+
+type Pricing = AgentConfig["pricing"];
+
+export interface UsageUpdateInput {
+  used: number;
+  size?: number;
+  cost?: { amount: number; currency: string } | null;
+}
+
+interface TokenCounts {
+  input: number;
+  output: number;
+  cached: number;
+}
+
+const CHARS_PER_TOKEN = 4;
+
+function num(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function readTokens(raw: unknown): TokenCounts | undefined {
+  if (!isRecord(raw)) return undefined;
+  const input = num(raw["inputTokens"] ?? raw["input_tokens"] ?? raw["promptTokens"]);
+  const output = num(raw["outputTokens"] ?? raw["output_tokens"] ?? raw["completionTokens"]);
+  if (input === undefined && output === undefined) return undefined;
+  const cached = num(raw["cachedReadTokens"] ?? raw["cacheReadTokens"] ?? raw["cachedTokens"] ?? raw["cache_read_input_tokens"]) ?? 0;
+  return { input: input ?? 0, output: output ?? 0, cached };
+}
+
+/**
+ * Accumulates token and cost figures for one task from whatever the agent reports:
+ * `usage_update.cost` (cumulative USD, preferred), per-turn token counts in the prompt response
+ * (`_meta.usage` first, then `usage`), and as a last resort an estimate from context size and
+ * output length priced with `AgentConfig.pricing`.
+ */
+export class UsageMeter {
+  private reported: TokenCounts = { input: 0, output: 0, cached: 0 };
+  private hasReportedTokens = false;
+  private contextInput = 0;
+  private outputChars = 0;
+  private agentCostUsd: number | undefined;
+  private lastCostUsd = 0;
+  private steps = 0;
+  private toolCalls = 0;
+  private cumulativeSessionCost: number | undefined;
+
+  constructor(
+    private readonly pricing?: Pricing,
+    private readonly costBaselineUsd = 0,
+  ) {}
+
+  /** Count one tool call (= one step). */
+  toolCall(): number {
+    this.toolCalls += 1;
+    this.steps += 1;
+    return this.steps;
+  }
+
+  agentText(chars: number): void {
+    this.outputChars += chars;
+  }
+
+  /** Apply a `usage_update`. Returns the USD added to the task's cost by this update. */
+  usageUpdate(update: UsageUpdateInput): number {
+    const used = num(update.used);
+    if (used !== undefined) this.contextInput += used;
+    const cost = update.cost;
+    if (cost && num(cost.amount) !== undefined && cost.currency.toUpperCase() === "USD") {
+      this.cumulativeSessionCost = cost.amount;
+      this.agentCostUsd = Math.max(0, cost.amount - this.costBaselineUsd);
+    }
+    return this.advance();
+  }
+
+  /** Apply the `session/prompt` response; reads token counts and an optional dollar cost from usage / _meta. */
+  promptResponse(response: unknown): number {
+    if (!isRecord(response)) return 0;
+    const meta = isRecord(response["_meta"]) ? response["_meta"] : {};
+    const tokens = readTokens(meta["usage"]) ?? readTokens(response["usage"]);
+    if (tokens) {
+      this.hasReportedTokens = true;
+      this.reported = {
+        input: this.reported.input + tokens.input,
+        output: this.reported.output + tokens.output,
+        cached: this.reported.cached + tokens.cached,
+      };
+    }
+    return this.advance();
+  }
+
+  /** Cumulative cost the agent reported for its session, for resume baselines. */
+  get sessionCostUsd(): number | undefined {
+    return this.cumulativeSessionCost;
+  }
+
+  /** True once any usage signal (tokens or cost) has been seen, so budgets can be enforced. */
+  get hasSignal(): boolean {
+    return this.hasReportedTokens || this.agentCostUsd !== undefined || this.contextInput > 0;
+  }
+
+  get usage(): Usage {
+    const tokens = this.tokens();
+    const { costUsd, costSource } = this.cost(tokens);
+    return {
+      ...EMPTY_USAGE,
+      inputTokens: tokens.input,
+      outputTokens: tokens.output,
+      cachedTokens: tokens.cached,
+      totalTokens: tokens.input + tokens.output,
+      costUsd,
+      costSource,
+      steps: this.steps,
+      toolCalls: this.toolCalls,
+    };
+  }
+
+  private tokens(): TokenCounts {
+    if (this.hasReportedTokens) return this.reported;
+    return { input: this.contextInput, output: Math.round(this.outputChars / CHARS_PER_TOKEN), cached: 0 };
+  }
+
+  private cost(tokens: TokenCounts): Pick<Usage, "costUsd" | "costSource"> {
+    if (this.agentCostUsd !== undefined) return { costUsd: this.agentCostUsd, costSource: "agent" };
+    const pricing = this.pricing;
+    if (!pricing || tokens.input + tokens.output === 0) return { costUsd: 0, costSource: "unknown" };
+    const cached = Math.min(tokens.cached, tokens.input);
+    const cachedRate = pricing.cachedPerMTok ?? pricing.inputPerMTok;
+    const usd = ((tokens.input - cached) * pricing.inputPerMTok + cached * cachedRate + tokens.output * pricing.outputPerMTok) / 1_000_000;
+    return { costUsd: usd, costSource: "estimated" };
+  }
+
+  private advance(): number {
+    const current = this.cost(this.tokens()).costUsd;
+    const delta = Math.max(0, current - this.lastCostUsd);
+    this.lastCostUsd = Math.max(current, this.lastCostUsd);
+    return delta;
+  }
+}

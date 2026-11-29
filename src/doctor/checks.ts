@@ -1,0 +1,218 @@
+import { spawn, spawnSync } from "node:child_process";
+import { accessSync, constants, existsSync, readFileSync, statSync } from "node:fs";
+import { arch, platform, totalmem } from "node:os";
+import { chromeVersion, findChrome, resolveAgentBrowser, resolveAgentDesktop } from "../browser/binary.js";
+import type { Config } from "../config/schema.js";
+import type { Paths } from "../config/paths.js";
+import { detectDesktop } from "../desktop/detect.js";
+
+type CheckStatus = "pass" | "warn" | "fail" | "info";
+
+export interface CheckResult {
+  id: string;
+  title: string;
+  status: CheckStatus;
+  detail: string;
+  fix?: string;
+}
+
+export interface DoctorContext {
+  config: Config;
+  paths: Paths;
+  configFile?: string;
+  /** Spawn the configured ACP agent and run initialize + session/new (needs network/auth, slower). */
+  probeAgent?: boolean;
+}
+
+const ok = (id: string, title: string, detail: string): CheckResult => ({ id, title, status: "pass", detail });
+const warn = (id: string, title: string, detail: string, fix?: string): CheckResult => ({ id, title, status: "warn", detail, fix });
+const fail = (id: string, title: string, detail: string, fix?: string): CheckResult => ({ id, title, status: "fail", detail, fix });
+const info = (id: string, title: string, detail: string): CheckResult => ({ id, title, status: "info", detail });
+
+function version(command: string, args: string[]): string | undefined {
+  const res = spawnSync(command, args, { encoding: "utf8", timeout: 10_000 });
+  if (res.status !== 0) return undefined;
+  return (res.stdout || res.stderr).trim().split("\n")[0];
+}
+
+function raspberryPiModel(): string | undefined {
+  try {
+    return readFileSync("/proc/device-tree/model", "utf8").replace(/\0/g, "").trim();
+  } catch {
+    return undefined;
+  }
+}
+
+export function checkRuntime(): CheckResult[] {
+  const results: CheckResult[] = [];
+  const major = Number(process.versions.node.split(".")[0]);
+  results.push(major >= 22 ? ok("node", "Node.js", `v${process.versions.node}`) : fail("node", "Node.js", `v${process.versions.node} (need >= 22)`, "Install Node 22+ (https://nodejs.org or nvm)."));
+  const pi = raspberryPiModel();
+  const memGb = (totalmem() / 1024 ** 3).toFixed(1);
+  results.push(info("platform", "Platform", `${platform()} ${arch()}, ${memGb} GB RAM${pi ? `, ${pi}` : ""}`));
+  if (platform() === "linux" && arch() === "arm64" && Number(memGb) < 3.5) {
+    results.push(warn("memory", "Memory", `${memGb} GB: Chromium plus an agent is tight below 4 GB.`, "Use a Pi 5 with 8 GB, enable zram, and keep limits.maxConcurrent=1."));
+  }
+  if (platform() === "win32") results.push(fail("os", "Operating system", "Windows is not supported.", "Use WSL2, Linux or macOS."));
+  return results;
+}
+
+function checkBrowser(config: Config): CheckResult[] {
+  const results: CheckResult[] = [];
+  const ab = resolveAgentBrowser();
+  if (!ab) results.push(fail("agent-browser", "agent-browser", "not found", "npm i -g agent-browser (or reinstall penny-cua)."));
+  else results.push(ok("agent-browser", "agent-browser", `${version(ab.command, [...ab.args, "--version"]) ?? "installed"} (${ab.source})`));
+  const chrome = findChrome(config);
+  if (!chrome) {
+    const fix = platform() === "linux" && arch() === "arm64" ? "sudo apt install chromium (Google ships no arm64 Linux Chrome), or set browser.executablePath." : "Install Chrome or Chromium, or set browser.executablePath.";
+    results.push(fail("chrome", "Chromium/Chrome", "not found", fix));
+  } else {
+    results.push(ok("chrome", "Chromium/Chrome", `${chromeVersion(chrome) ?? "found"} at ${chrome}`));
+  }
+  const headless = config.browser.headless;
+  const hasDisplay = Boolean(process.env["DISPLAY"] || process.env["WAYLAND_DISPLAY"]);
+  if (!headless && !hasDisplay && platform() === "linux") {
+    const xvfb = spawnSync("which", ["Xvfb"], { encoding: "utf8" }).status === 0;
+    results.push(
+      xvfb
+        ? info("display", "Display", "No DISPLAY/WAYLAND_DISPLAY; agent-browser will start Xvfb for headed mode (not watchable).")
+        : warn("display", "Display", "Headed mode needs a display and none was found.", "Run inside the desktop session (Pi Connect screen sharing), install Xvfb, or set browser.headless=true / use --headless."),
+    );
+  } else if (!headless) {
+    results.push(ok("display", "Display", process.env["WAYLAND_DISPLAY"] ? "Wayland" : process.env["DISPLAY"] ? `X11 ${process.env["DISPLAY"]}` : "native"));
+  }
+  return results;
+}
+
+function checkDesktop(config: Config): CheckResult[] {
+  const bin = resolveAgentDesktop(config);
+  const caps = detectDesktop(config);
+  if (!bin) return [info("agent-desktop", "agent-desktop", "not installed (optional, browser tasks are unaffected)")];
+  if (!caps.available) return [warn("agent-desktop", "agent-desktop", caps.notes.join(" "), "Run penny-cua inside the graphical session so AT-SPI is reachable.")];
+  const detail = `${caps.session}: semantic actions ${caps.semanticActions ? "yes" : "no"}, pointer input ${caps.pointerInput ? "yes" : "no"}`;
+  const status = caps.session === "wayland" ? warn("agent-desktop", "agent-desktop", `${detail}. ${caps.notes[0] ?? ""}`) : ok("agent-desktop", "agent-desktop", detail);
+  return [status];
+}
+
+function checkState(paths: Paths, configFile?: string): CheckResult[] {
+  const results: CheckResult[] = [];
+  results.push(info("home", "State directory", paths.home));
+  if (existsSync(paths.home)) {
+    const mode = statSync(paths.home).mode & 0o077;
+    results.push(mode === 0 ? ok("perms", "State permissions", "private (0700)") : warn("perms", "State permissions", "state directory is accessible by other users", `chmod 700 ${paths.home}`));
+    try {
+      accessSync(paths.home, constants.W_OK);
+    } catch {
+      results.push(fail("writable", "State directory", "not writable"));
+    }
+  } else {
+    results.push(info("home-missing", "State directory", "will be created on first run"));
+  }
+  results.push(configFile ? ok("config", "Config", configFile) : info("config", "Config", "no config file, using defaults (agent: command-code)"));
+  results.push(existsSync(paths.vaultFile) ? ok("vault", "Vault", "initialized") : info("vault", "Vault", "not initialized: run `penny-cua vault init` to store logins, TOTP seeds and cards"));
+  return results;
+}
+
+export function checkAgent(config: Config, resolve: (name: string) => { command: string; args: string[] }): CheckResult[] {
+  const name = config.defaultAgent;
+  const agent = resolve(name);
+  const hasCmd = agent.command === "npx" || spawnSync("which", [agent.command], { encoding: "utf8" }).status === 0;
+  if (!hasCmd) return [fail("agent", `ACP agent (${name})`, `"${agent.command}" not found on PATH`, name === "command-code" ? "npm i -g command-code && cmd login" : "Install the agent CLI or change defaultAgent / agents.<name>.command in config.")];
+  return [ok("agent", `ACP agent (${name})`, `${agent.command} ${agent.args.join(" ")}`.trim())];
+}
+
+/** Minimal JSON-RPC handshake against the agent: initialize, then session/new to prove authentication works. */
+export async function probeAgent(spec: { command: string; args: string[]; env?: Record<string, string> }, timeoutMs = 30_000): Promise<CheckResult[]> {
+  return new Promise((resolve) => {
+    const results: CheckResult[] = [];
+    const child = spawn(spec.command, spec.args, { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, ...spec.env } as NodeJS.ProcessEnv, cwd: process.cwd() });
+    let buf = "";
+    let stage: "init" | "session" | "done" = "init";
+    const finish = (extra?: CheckResult) => {
+      if (stage === "done") return;
+      stage = "done";
+      clearTimeout(timer);
+      if (extra) results.push(extra);
+      child.kill("SIGTERM");
+      resolve(results);
+    };
+    const timer = setTimeout(() => finish(fail("agent-probe", "ACP handshake", `no response within ${timeoutMs / 1000}s`, "Run the agent command manually to see what it prints.")), timeoutMs);
+    const send = (id: number, method: string, params: unknown) => child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+    child.on("error", (e) => finish(fail("agent-probe", "ACP handshake", e.message)));
+    child.on("exit", () => finish(fail("agent-probe", "ACP handshake", "agent exited before completing the handshake")));
+    child.stdout.on("data", (d: Buffer) => {
+      buf += d.toString("utf8");
+      let nl: number;
+      while ((nl = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line.startsWith("{")) continue;
+        let msg: { id?: number; result?: Record<string, unknown>; error?: { message?: string; code?: number } };
+        try {
+          msg = JSON.parse(line);
+        } catch {
+          continue;
+        }
+        if (msg.id === 1 && stage === "init") {
+          if (msg.error) return finish(fail("agent-probe", "ACP handshake", `initialize failed: ${msg.error.message}`));
+          const info_ = (msg.result?.["agentInfo"] ?? {}) as { name?: string; version?: string };
+          const caps = (msg.result?.["agentCapabilities"] ?? {}) as { loadSession?: boolean };
+          results.push(ok("agent-probe", "ACP handshake", `${info_.name ?? "agent"} ${info_.version ?? ""} (resume: ${caps.loadSession ? "session/load" : "fresh session only"})`.replace(/\s+/g, " ")));
+          stage = "session";
+          send(2, "session/new", { cwd: process.cwd(), mcpServers: [] });
+        } else if (msg.id === 2 && stage === "session") {
+          if (msg.error) return finish(fail("agent-auth", "Agent authentication", msg.error.message ?? "session/new failed", "Log in to the agent first (for Command Code: cmd login)."));
+          return finish(ok("agent-auth", "Agent authentication", "session created"));
+        }
+      }
+    });
+    send(1, "initialize", { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "penny-cua-doctor", version: "0.1.0" } });
+  });
+}
+
+export function checkServer(config: Config, paths: Paths): CheckResult[] {
+  const results: CheckResult[] = [];
+  results.push(info("server", "MCP server", `${config.server.host}:${config.server.port}${config.server.publicUrl ? ` (public: ${config.server.publicUrl})` : ""}`));
+  if (config.server.publicUrl && !existsSync(paths.tokensFile)) {
+    results.push(fail("tokens", "Tokens", "public URL configured but no tokens exist", "penny-cua token create <client-name>"));
+  }
+  if (config.server.host !== "127.0.0.1" && config.server.host !== "localhost" && !config.server.publicUrl) {
+    results.push(warn("bind", "Network binding", `listening on ${config.server.host}`, "Bind to 127.0.0.1 and expose through a Cloudflare Tunnel (deploy/cloudflared)."));
+  }
+  const cf = spawnSync("which", ["cloudflared"], { encoding: "utf8" }).status === 0;
+  results.push(cf ? ok("cloudflared", "cloudflared", "installed") : info("cloudflared", "cloudflared", "not installed (only needed for public exposure)"));
+  return results;
+}
+
+function checkIntegrations(config: Config): CheckResult[] {
+  const results: CheckResult[] = [];
+  const n = config.notifiers;
+  results.push(info("notifiers", "Notifiers", [n.telegram && "telegram", n.discord && "discord"].filter(Boolean).join(", ") || "none (questions go to the calling agent only)"));
+  results.push(info("captcha", "Captcha solvers", config.captcha.providers.map((p) => p.kind).join(", ") || "none (built-in attempt, then human)"));
+  results.push(info("email", "Email codes", [config.email.imap && "imap", config.email.gmail && "gmail"].filter(Boolean).join(", ") || "not configured"));
+  return results;
+}
+
+export async function runDoctor(ctx: DoctorContext, resolveAgent: (name: string) => { command: string; args: string[]; env?: Record<string, string> }): Promise<CheckResult[]> {
+  const results = [
+    ...checkRuntime(),
+    ...checkState(ctx.paths, ctx.configFile),
+    ...checkBrowser(ctx.config),
+    ...checkDesktop(ctx.config),
+    ...checkAgent(ctx.config, resolveAgent),
+    ...checkServer(ctx.config, ctx.paths),
+    ...checkIntegrations(ctx.config),
+  ];
+  if (ctx.probeAgent) results.push(...(await probeAgent(resolveAgent(ctx.config.defaultAgent))));
+  return results;
+}
+
+const ICON: Record<CheckStatus, string> = { pass: "✔", warn: "!", fail: "✘", info: "·" };
+
+export function formatDoctor(results: CheckResult[]): string {
+  const lines = results.map((r) => `${ICON[r.status]} ${r.title}: ${r.detail}${r.fix ? `\n    fix: ${r.fix}` : ""}`);
+  const fails = results.filter((r) => r.status === "fail").length;
+  const warns = results.filter((r) => r.status === "warn").length;
+  lines.push("", fails ? `${fails} problem(s) must be fixed before penny-cua can run tasks.` : warns ? `Ready, with ${warns} warning(s).` : "All checks passed.");
+  return lines.join("\n");
+}

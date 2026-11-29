@@ -1,0 +1,13 @@
+{
+  // Swap the ACP agent per task (spec.agent) or globally (defaultAgent). Agents are launched over stdio.
+  // Built-in presets already cover these; override only what you need.
+  "defaultAgent": "command-code",
+  "agents": {
+    "command-code": { "model": "deepseek/deepseek-v4.1-flash" },
+    "opencode": { "command": "opencode", "args": ["acp"] },
+    "gemini-cli": { "command": "gemini", "args": ["--acp"] },
+    "claude-code": { "command": "npx", "args": ["-y", "@agentclientprotocol/claude-agent-acp"] },
+    "codex": { "command": "npx", "args": ["-y", "@agentclientprotocol/codex-acp"] },
+    "my-agent": { "command": "/opt/my-agent/bin/agent", "args": ["--acp"], "env": { "MY_AGENT_MODEL": "small" }, "modelSelect": "env:MY_AGENT_MODEL" }
+  }
+}

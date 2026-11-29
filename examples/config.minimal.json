@@ -1,0 +1,9 @@
+{
+  "defaultAgent": "command-code",
+  "limits": {
+    "maxConcurrent": 1,
+    "maxSteps": 60,
+    "timeoutSec": 900,
+    "budgetUsd": 0.25
+  }
+}
