@@ -1,0 +1,27 @@
+# Engine
+
+Task lifecycle: queue, ACP agent sessions, tool relay, human-in-the-loop, caps, notifications. Code is in `src/engine`.
+
+```
+createEngine(deps) ──▶ PennyEngine (Engine + start())
+   ├─ store.ts        tasks/<id>/{task.json,events.jsonl,session.json,artifacts/,downloads/}; atomic writes, redacted
+   ├─ ledger.ts       rolling 24 h spend (ledger.json) for limits.dailyBudgetUsd
+   ├─ runner.ts       one TaskRun per task: browser env → ACP session → turn loop → outcome + summary.json
+   ├─ acp/            client (spawn + stdio JSON-RPC), presets, allowlisted env, permission policy, usage meter
+   ├─ hitl.ts         question broker (waiting_input, answer validation, timeouts)
+   ├─ tools/          loopback RPC server, stdio MCP relay (`penny-cua tools-mcp`), built-in tools
+   ├─ prompt.ts       skills/*.md + task section; user overrides in paths.skillsDir
+   ├─ schedule.ts, cron.ts, webhook.ts, notifiers/   ops
+   └─ control.ts      unix socket in run/ used by `penny-cua tasks answer|cancel`
+```
+
+## Behaviour worth knowing
+
+* **Caps** are enforced by the engine, not the agent. `maxSteps` counts tool calls (`finish_task` is free); at the cap the ACP turn is cancelled and the task ends `step_limit`. Wall-clock time excludes time spent in `waiting_input`. Budget is checked on every `usage_update`/prompt response against the per-task cap (`min(spec.budgetUsd, limits.budgetUsd)`) and the rolling daily cap. Spec values can lower a limit but never raise it above `config.limits`.
+* **Usage**: agent-reported USD cost (`usage_update.cost`) wins (`costSource: "agent"`); otherwise reported tokens (`_meta.usage`, then `usage` on the prompt response) priced with `AgentConfig.pricing` (`"estimated"`); otherwise context size and output length are priced the same way. No signal means `"unknown"` and a one-time warning that caps cannot be enforced.
+* **Finishing**: `finish_task` ends the run (the agent gets 2.5 s to stop, then is cancelled). If a turn ends without it, the agent is asked once to call it; after that the last agent message becomes the summary.
+* **Steering** (`sendMessage`): a queued task gets the text appended to its prompt; a running task gets it as an extra `session/prompt` right after the current turn ends (ACP has no mid-turn injection).
+* **Resume** (`spec.resumeFrom`): `session/resume`, else `session/load` (history replay is ignored), else a fresh session whose prompt carries the earlier request and summary. The agent keeps the original session cwd.
+* **Crash recovery**: at startup tasks left `running`/`waiting_input` are re-queued once if the agent supports resuming their session, otherwise failed with "daemon restarted ...". Shutdown leaves them on disk for the next start to recover.
+* **HITL**: one open question per task; answers are validated per kind (choice must be an option, approval is done/cannot/approved/denied, payment approved/denied). `code` answers are never persisted. A timeout returns an error result to the agent's tool call; the task keeps running.
+* **Security**: the agent gets an allowlisted env and runs in its own process group in the task directory; permission requests follow `AgentConfig.permissions`; the RPC server listens on 127.0.0.1 with a per-task bearer token, checks Host/Origin and redacts every result; `/redact` serves the browser proxy.

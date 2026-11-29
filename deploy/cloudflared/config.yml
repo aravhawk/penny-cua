@@ -1,0 +1,22 @@
+# Cloudflare Tunnel in front of penny-cua. No Cloudflare Access is required: penny-cua authenticates
+# every request itself with hashed bearer tokens (rate limit, lockout, audit log). Keep Access OFF for
+# this hostname if your MCP clients cannot send Access service tokens.
+#
+#   cloudflared tunnel login
+#   cloudflared tunnel create penny-cua
+#   cloudflared tunnel route dns penny-cua penny.example.com
+#   cloudflared tunnel --config deploy/cloudflared/config.yml run penny-cua
+#
+# Then set in ~/.penny-cua/config.json:
+#   "server": { "publicUrl": "https://penny.example.com", "trustProxy": true,
+#               "allowedHosts": ["penny.example.com"] }
+tunnel: penny-cua
+credentials-file: /home/pi/.cloudflared/REPLACE-WITH-TUNNEL-ID.json
+
+ingress:
+  - hostname: penny.example.com
+    service: http://127.0.0.1:8787
+    originRequest:
+      connectTimeout: 10s
+      noTLSVerify: false
+  - service: http_status:404

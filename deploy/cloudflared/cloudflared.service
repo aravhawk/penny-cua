@@ -1,0 +1,15 @@
+# systemd unit for the tunnel (system service). Install with: sudo cp cloudflared.service /etc/systemd/system/
+[Unit]
+Description=Cloudflare Tunnel for penny-cua
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pi
+ExecStart=/usr/bin/cloudflared tunnel --no-autoupdate --config /home/pi/penny-cua/deploy/cloudflared/config.yml run penny-cua
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -1,2 +1,100 @@
 # penny-cua
-Economical computer-use agent: hand off browser and desktop tasks from any AI agent to a cheap ACP agent
+
+Hand browser and desktop tasks from an expensive agent to a cheap one that does them on a real computer.
+
+[![CI](https://github.com/aravhawk/penny-cua/actions/workflows/ci.yml/badge.svg)](https://github.com/aravhawk/penny-cua/actions/workflows/ci.yml)
+[![npm](https://img.shields.io/npm/v/penny-cua)](https://www.npmjs.com/package/penny-cua)
+[![MIT](https://img.shields.io/npm/l/penny-cua)](LICENSE)
+
+Frontier agents are poor value for clicking through forty web pages. penny-cua is the handoff target: an
+[Agent Client Protocol](https://agentclientprotocol.com) client that runs any ACP agent (Command Code with DeepSeek by default) against a real
+Chromium through [agent-browser](https://github.com/vercel-labs/agent-browser), and optionally the desktop through
+[agent-desktop](https://github.com/vercel-labs/agent-desktop). The caller gets structured JSON, artifacts and the exact cost back. It runs on a Raspberry Pi 5.
+
+## Why
+
+* **Cheap.** The agent reads accessibility snapshots (`@e12 [button] "Checkout"`), not screenshots, and caps on steps, time and spend are enforced by penny-cua, not by the model.
+* **Secrets stay out of the model.** The agent asks for `fill_secret(secret_id, field)`; the daemon decrypts the vault entry and types it. Values are scrubbed from everything the agent can read, including what a page echoes back.
+* **It asks instead of getting stuck.** An SMS code, a "tap Yes on your phone" prompt, a captcha it can't solve or a purchase pauses the task with a typed question for you or the calling agent, then resumes where it stopped.
+
+## Quickstart
+
+Needs Node 22+, Chromium or Chrome, and an ACP agent. This uses [Command Code](https://commandcode.ai).
+
+```bash
+npm i -g penny-cua command-code
+cmd login                      # once
+penny-cua doctor --probe       # checks Chromium, display, agent login
+penny-cua run "Open news.ycombinator.com and return the top 3 titles as JSON"
+```
+
+* **Raspberry Pi OS (arm64):** `sudo apt install chromium` first. Run it inside the desktop session and the browser is visible in Pi Connect. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+* **Linux x64:** install `chromium` or Google Chrome.
+* **macOS:** Chrome is picked up from `/Applications`.
+* No display (a server)? Add `--headless`.
+
+## Use it from another agent
+
+```bash
+penny-cua serve                                  # MCP over Streamable HTTP on 127.0.0.1:8787/mcp
+penny-cua token create my-agent --scopes tasks   # printed once, stored hashed
+```
+
+Or let the host launch it: `{"command": "npx", "args": ["-y", "penny-cua", "serve", "--stdio"]}`. The tools are `start_task`, `get_task`, `wait_task`,
+`send_message`, `cancel_task`, `list_tasks`, `get_artifacts` and `answer_question`. A paused task shows up like this:
+
+```json
+{ "task_id": "task_k3j9x0a1b2c3", "status": "waiting_input",
+  "question": { "id": "q_8f2", "kind": "code", "prompt": "GitHub texted a 6-digit code to the number ending 42. What is it?" } }
+```
+
+Reply with `answer_question` and the same browser session carries on. Client configs for Claude, Cursor and others are in [docs/SERVER.md](docs/SERVER.md);
+the delegation loop and webhooks are in [docs/HANDOFF.md](docs/HANDOFF.md).
+
+## Logins and 2FA
+
+```bash
+penny-cua vault init
+penny-cua vault add login --label GitHub --site github.com    # hidden prompts; nothing goes through argv
+```
+
+Saved logins sign in automatically, TOTP codes come from the vault, email codes and links are read over IMAP or Gmail, new accounts get a generated password saved before it is used,
+and card details are filled only after you approve the page's final total. Details and the captcha ladder are in [docs/IDENTITY.md](docs/IDENTITY.md).
+
+## Configuration
+
+Everything is optional. A typical `~/.penny-cua/config.json`:
+
+```json
+{
+  "defaultAgent": "command-code",
+  "limits": { "maxSteps": 60, "timeoutSec": 900, "budgetUsd": 0.25, "dailyBudgetUsd": 2 },
+  "browser": { "headless": false },
+  "server": { "publicUrl": "https://penny.example.com", "trustProxy": true },
+  "notifiers": { "telegram": { "botToken": { "env": "PENNY_TELEGRAM_TOKEN" }, "chatId": "123456789" } }
+}
+```
+
+Another agent is a `command` away (`opencode`, `gemini-cli`, `claude-code` and `codex` have presets). Every option is in [docs/CONFIGURATION.md](docs/CONFIGURATION.md); agents, cost
+caps and off-peak scheduling are in [docs/AGENTS.md](docs/AGENTS.md).
+
+## Cost
+
+Each task reports tokens and dollars. DeepSeek is cheaper outside 01:00-04:00 and 06:00-10:00 UTC on weekdays; `penny-cua offpeak` shows where you are, and `run --off-peak` can defer a task to the next window.
+
+The cheapest setup I know is Command Code's Go plan ($1 a month plus fees at the time of writing, about $10 of credit) with DeepSeek V4.1 Flash. This is not sponsored and I have no affiliation with Command Code.
+
+## Running it
+
+systemd units, a Cloudflare Tunnel config and Telegram/Discord notifications are covered in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). The design is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md);
+what is and is not protected is in [docs/THREAT-MODEL.md](docs/THREAT-MODEL.md).
+
+## Status
+
+penny-cua is new. Tested: the engine against a scripted mock ACP agent and real Chromium, the vault, redaction, the server and its auth, the CLI, and the Command Code ACP handshake.
+Not yet exercised against the real thing: a logged-in agent running a full task, OS keychains, the captcha solver APIs, Telegram and Discord, `opencode acp`, and a Pi with Wayland.
+Screenshots can't be redacted. You are responsible for following the terms of the sites you automate.
+
+## License
+
+MIT

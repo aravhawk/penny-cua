@@ -1,0 +1,28 @@
+# System service for a headless server (no desktop). Browser tasks run headless; desktop automation is unavailable.
+#
+#   sudo useradd --system --create-home --home-dir /var/lib/penny-cua penny
+#   sudo cp penny-cua-headless.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now penny-cua-headless
+[Unit]
+Description=penny-cua computer-use agent (headless)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=penny
+Group=penny
+ExecStart=/usr/bin/env penny-cua serve --headless
+Restart=on-failure
+RestartSec=5
+Environment=PENNY_CUA_HOME=/var/lib/penny-cua
+EnvironmentFile=-/etc/penny-cua/service.env
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/penny-cua
+MemoryMax=6G
+
+[Install]
+WantedBy=multi-user.target
