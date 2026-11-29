@@ -1,0 +1,168 @@
+import { createInterface } from "node:readline/promises";
+import { readFileSync } from "node:fs";
+import type { Command } from "commander";
+import { createApp } from "../../app.js";
+import { describeWindow, isPeak } from "../../engine/index.js";
+import { isTerminal, type Question, type Task, type TaskEvent, type TaskSpec } from "../../types.js";
+import { errorMessage } from "../../util/errors.js";
+import type { LoadedConfig } from "../../config/load.js";
+import { createLogger } from "../../util/logger.js";
+
+interface RunOptions {
+  agent?: string;
+  model?: string;
+  url?: string;
+  profile?: string;
+  maxSteps?: number;
+  timeout?: number;
+  budget?: number;
+  headless?: boolean;
+  desktop?: boolean;
+  allowDomain?: string[];
+  schema?: string;
+  offPeak?: boolean;
+  resume?: string;
+  json?: boolean;
+  quiet?: boolean;
+  interactive?: boolean;
+}
+
+const num = (v: string): number => {
+  const n = Number(v);
+  if (!Number.isFinite(n) || n <= 0) throw new Error(`expected a positive number, got "${v}"`);
+  return n;
+};
+const collect = (v: string, prev: string[] = []): string[] => [...prev, v];
+
+function line(event: TaskEvent): string | undefined {
+  switch (event.type) {
+    case "status":
+      return `[${event.status}]${event.error ? ` ${event.error}` : ""}`;
+    case "tool_call":
+      return event.status === "pending" || event.status === "in_progress" ? undefined : `  · ${event.title}${event.status === "failed" ? " (failed)" : ""}`;
+    case "message":
+      return event.role === "agent" ? `  ${event.text.replace(/\s+/g, " ").slice(0, 160)}` : undefined;
+    case "log":
+      return event.level === "warn" || event.level === "error" ? `  ! ${event.text}` : undefined;
+    default:
+      return undefined;
+  }
+}
+
+function formatUsage(task: Task): string {
+  const u = task.usage;
+  const cost = u.costSource === "unknown" ? "cost unknown" : `$${u.costUsd.toFixed(4)}${u.costSource === "estimated" ? " (estimated)" : ""}`;
+  return `${u.totalTokens.toLocaleString()} tokens, ${u.steps} steps, ${cost}`;
+}
+
+async function askOnTty(q: Question): Promise<string> {
+  const rl = createInterface({ input: process.stdin, output: process.stderr });
+  try {
+    const hint = q.options?.length ? ` [${q.options.join(" / ")}]` : q.kind === "approval" || q.kind === "payment" ? " [approved / denied]" : "";
+    const label = q.payment ? `${q.prompt}\n  Total: ${q.payment.amount} ${q.payment.currency}${q.payment.merchant ? ` at ${q.payment.merchant}` : ""}` : q.prompt;
+    return (await rl.question(`\n? ${label}${hint}\n> `)).trim();
+  } finally {
+    rl.close();
+  }
+}
+
+export function register(program: Command, load: () => LoadedConfig): void {
+  program
+    .command("run <prompt...>")
+    .description("Run one task in-process and print the result (the quickest way to try penny-cua)")
+    .option("-a, --agent <name>", "ACP agent preset or config key")
+    .option("-m, --model <id>", "model override passed to the agent")
+    .option("-u, --url <url>", "start page")
+    .option("-p, --profile <name>", "persistent browser profile / identity", "default")
+    .option("--max-steps <n>", "tool-call cap", num)
+    .option("--timeout <sec>", "wall-clock cap in seconds", num)
+    .option("--budget <usd>", "spend cap in USD", num)
+    .option("--headless", "run Chromium without a window")
+    .option("--no-desktop", "do not offer desktop automation")
+    .option("--allow-domain <domain>", "restrict browsing to a domain (repeatable)", collect)
+    .option("--schema <file>", "JSON Schema file describing the structured result")
+    .option("--off-peak", "defer to the next DeepSeek off-peak window (needs schedule.offPeak.mode=defer)")
+    .option("--resume <taskId>", "continue the session of an earlier task")
+    .option("--json", "print the final task as JSON on stdout")
+    .option("-q, --quiet", "no progress on stderr")
+    .option("--no-interactive", "never prompt on the terminal: wait for answers via `penny-cua tasks answer`")
+    .action(async (words: string[], o: RunOptions) => {
+      const { config, paths } = load();
+      const logger = createLogger({ level: "warn" });
+      const app = await createApp({ config, paths, logger });
+      const spec: TaskSpec = {
+        prompt: words.join(" "),
+        agent: o.agent,
+        model: o.model,
+        startUrl: o.url,
+        profile: o.profile,
+        maxSteps: o.maxSteps,
+        timeoutSec: o.timeout,
+        budgetUsd: o.budget,
+        headless: o.headless,
+        desktop: o.desktop === false ? false : undefined,
+        allowedDomains: o.allowDomain,
+        scheduleHint: o.offPeak ? "off_peak" : undefined,
+        resumeFrom: o.resume,
+      };
+      if (o.schema) spec.outputSchema = JSON.parse(readFileSync(o.schema, "utf8")) as Record<string, unknown>;
+      const interactive = o.interactive !== false && Boolean(process.stdin.isTTY);
+      const say = (text: string) => {
+        if (!o.quiet) process.stderr.write(text + "\n");
+      };
+
+      let task: Task;
+      try {
+        task = await app.engine.startTask(spec, { clientId: "cli" });
+      } catch (err) {
+        console.error(`penny-cua: ${errorMessage(err)}`);
+        await app.close();
+        process.exitCode = 2;
+        return;
+      }
+      say(`task ${task.id} (agent ${task.agent})`);
+      const offPeak = config.schedule.offPeak;
+      if (offPeak.mode !== "off" && isPeak(new Date(), offPeak)) say(`note: DeepSeek peak pricing is in effect (${describeWindow(offPeak)})`);
+
+      const abort = new AbortController();
+      let cancelling = false;
+      process.on("SIGINT", () => {
+        if (cancelling) process.exit(130);
+        cancelling = true;
+        say("cancelling… (Ctrl-C again to force quit)");
+        void app.engine.cancelTask(task.id, "interrupted from the terminal");
+      });
+
+      const answered = new Set<string>();
+      const pump = (async () => {
+        for await (const event of app.engine.events(task.id, { signal: abort.signal })) {
+          const text = line(event);
+          if (text) say(text);
+          if (event.type === "question" && !answered.has(event.question.id)) {
+            answered.add(event.question.id);
+            if (!interactive) {
+              say(`  ? ${event.question.prompt}\n    answer with: penny-cua tasks answer ${task.id} ${event.question.id} <value>`);
+              continue;
+            }
+            const value = await askOnTty(event.question);
+            await app.engine.answerQuestion(task.id, event.question.id, { value, by: "cli" }).catch((e: unknown) => say(`  ! ${errorMessage(e)}`));
+          }
+        }
+      })();
+
+      let final = task;
+      while (!isTerminal(final.status)) final = await app.engine.waitTask(task.id, { timeoutMs: 30_000 });
+      abort.abort();
+      await pump.catch(() => undefined);
+      final = (await app.engine.getTask(task.id)) ?? final;
+
+      if (o.json) console.log(JSON.stringify(final, null, 2));
+      else {
+        console.log(final.result?.summary ?? final.error ?? `task ${final.status}`);
+        if (final.result?.data !== undefined) console.log(JSON.stringify(final.result.data, null, 2));
+      }
+      say(`${final.status} · ${formatUsage(final)}`);
+      await app.close();
+      process.exitCode = final.status === "succeeded" ? 0 : 1;
+    });
+}
