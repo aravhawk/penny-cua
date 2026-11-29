@@ -40,6 +40,7 @@ export function startUpdateLoop(opts: UpdateLoopOptions): () => void {
   const { config, paths, engine, logger } = opts;
   const timers: NodeJS.Timeout[] = [];
   const confirm = setTimeout(() => confirmBoot(paths), HEALTHY_AFTER_MS);
+  confirm.unref();
   timers.push(confirm);
   if (!config.autoUpdate) return () => timers.forEach(clearTimeout);
 
