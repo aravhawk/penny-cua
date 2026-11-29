@@ -1,0 +1,26 @@
+import type { Command } from "commander";
+import { resolveAgentBrowser } from "../../browser/binary.js";
+import { rpcRedactor, runBrowserProxy } from "../../browser/proxy.js";
+
+/** Hidden command: the stdio MCP server handed to ACP agents as "browser". */
+export function register(program: Command): void {
+  program
+    .command("browser-mcp", { hidden: true })
+    .description("Internal: redacting MCP proxy in front of agent-browser")
+    .action(async () => {
+      const upstream = resolveAgentBrowser();
+      const endpoint = process.env["PENNY_TOOLS_ENDPOINT"];
+      const token = process.env["PENNY_TOOLS_TOKEN"];
+      const configFile = process.env["PENNY_BROWSER_CONFIG"];
+      if (!upstream || !endpoint || !token || !configFile) {
+        console.error("browser-mcp: missing agent-browser or PENNY_TOOLS_* / PENNY_BROWSER_CONFIG environment");
+        process.exit(2);
+      }
+      await runBrowserProxy({
+        upstream,
+        upstreamArgs: ["--config", configFile, "mcp", "--tools", "core"],
+        humanize: Boolean(process.env["PENNY_BROWSER_HUMANIZE"]),
+        redact: rpcRedactor(endpoint, token),
+      });
+    });
+}
