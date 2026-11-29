@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import type { Config } from "./config/schema.js";
 import { ensureDirs, resolveSecretRef } from "./config/load.js";
 import type { Paths } from "./config/paths.js";
@@ -41,7 +42,7 @@ export async function createApp(opts: { config: Config; paths: Paths; logger?: L
     redactor,
     logger,
     browserFactory: createBrowserFactory(config, paths),
-    identityToolsFactory: (ctx) => createIdentityTools(ctx),
+    identityToolsFactory: (ctx) => createIdentityTools(ctx, undefined, { vault: existsSync(paths.vaultFile), email: Boolean(config.email.imap || config.email.gmail) }),
     notifiers,
   });
   await engine.start();

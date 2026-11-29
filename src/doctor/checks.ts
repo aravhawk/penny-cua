@@ -2,9 +2,13 @@ import { spawn, spawnSync } from "node:child_process";
 import { accessSync, constants, existsSync, readFileSync, statSync } from "node:fs";
 import { arch, platform, totalmem } from "node:os";
 import { chromeVersion, findChrome, resolveAgentBrowser, resolveAgentDesktop } from "../browser/binary.js";
+import { resolveBrowserMode } from "../browser/display.js";
 import type { Config } from "../config/schema.js";
 import type { Paths } from "../config/paths.js";
 import { detectDesktop } from "../desktop/detect.js";
+import type { ServiceStatus } from "../service/manager.js";
+import { readUpdateState } from "../update/state.js";
+import { detectInstall } from "../update/updater.js";
 
 type CheckStatus = "pass" | "warn" | "fail" | "info";
 
@@ -20,6 +24,8 @@ export interface DoctorContext {
   config: Config;
   paths: Paths;
   configFile?: string;
+  /** Reads the background service state; omitted where services are not supported. */
+  serviceStatus?: () => Promise<ServiceStatus>;
   /** Spawn the configured ACP agent and run initialize + session/new (needs network/auth, slower). */
   probeAgent?: boolean;
 }
@@ -57,7 +63,7 @@ export function checkRuntime(): CheckResult[] {
   return results;
 }
 
-function checkBrowser(config: Config): CheckResult[] {
+export function checkBrowser(config: Config): CheckResult[] {
   const results: CheckResult[] = [];
   const ab = resolveAgentBrowser();
   if (!ab) results.push(fail("agent-browser", "agent-browser", "not found", "npm i -g agent-browser (or reinstall penny-cua)."));
@@ -69,19 +75,13 @@ function checkBrowser(config: Config): CheckResult[] {
   } else {
     results.push(ok("chrome", "Chromium/Chrome", `${chromeVersion(chrome) ?? "found"} at ${chrome}`));
   }
-  const headless = config.browser.headless;
-  const hasDisplay = Boolean(process.env["DISPLAY"] || process.env["WAYLAND_DISPLAY"]);
-  if (!headless && !hasDisplay && platform() === "linux") {
-    const xvfb = spawnSync("which", ["Xvfb"], { encoding: "utf8" }).status === 0;
-    results.push(
-      xvfb
-        ? info("display", "Display", "No DISPLAY/WAYLAND_DISPLAY; agent-browser will start Xvfb for headed mode (not watchable).")
-        : warn("display", "Display", "Headed mode needs a display and none was found.", "Run inside the desktop session (Pi Connect screen sharing), install Xvfb, or set browser.headless=true / use --headless."),
-    );
-  } else if (!headless) {
-    results.push(ok("display", "Display", process.env["WAYLAND_DISPLAY"] ? "Wayland" : process.env["DISPLAY"] ? `X11 ${process.env["DISPLAY"]}` : "native"));
-  }
   return results;
+}
+
+async function checkDisplay(config: Config): Promise<CheckResult[]> {
+  const mode = await resolveBrowserMode(config.browser.headless);
+  const setting = config.browser.headless === "auto" ? "auto" : config.browser.headless ? "headless" : "window preferred";
+  return [(mode.fellBack ? warn : ok)("display", "Browser mode", `${mode.reason} [browser.headless: ${setting}]`, mode.fellBack ? "Set browser.headless to \"auto\" or true, or log in to the desktop session." : undefined)];
 }
 
 function checkDesktop(config: Config): CheckResult[] {
@@ -193,15 +193,44 @@ function checkIntegrations(config: Config): CheckResult[] {
   return results;
 }
 
+export async function checkService(read?: () => Promise<ServiceStatus>): Promise<CheckResult[]> {
+  if (!read) return [info("service", "Background service", "not supported here; run penny-cua serve under your own process manager")];
+  let s: ServiceStatus;
+  try {
+    s = await read();
+  } catch (err) {
+    return [info("service", "Background service", err instanceof Error ? err.message : String(err))];
+  }
+  if (!s.supported) return [info("service", "Background service", s.detail)];
+  if (!s.installed) return [info("service", "Background service", "not installed. `penny-cua service install` keeps penny-cua running in the background and at boot")];
+  if (!s.running) return [fail("service", "Background service", s.detail, "penny-cua service logs   (then: penny-cua service restart)")];
+  const results = [(s.healthy ? ok : warn)("service", "Background service", `${s.detail}${s.pid ? `, pid ${s.pid}` : ""}`, s.healthy ? undefined : "penny-cua service logs")];
+  if (s.linger === false) results.push(warn("linger", "Start at boot", "the service stops at logout and does not start at boot", "sudo loginctl enable-linger $USER"));
+  return results;
+}
+
+export function checkUpdates(config: Config, paths: Paths): CheckResult[] {
+  const install = detectInstall();
+  if (install.kind === "unknown") return [info("updates", "Updates", `penny-cua ${install.version} cannot update itself (not a git checkout or a global npm install)`)];
+  const state = readUpdateState(paths.home);
+  const mode = !config.autoUpdate ? "automatic updates off" : config.update.pin ? `pinned to ${config.update.pin}` : `automatic updates, ${config.update.channel} channel`;
+  const results = [info("updates", "Updates", `${install.version} (${install.kind} install, ${mode})${state.lastCheck ? `; last check: ${state.lastCheck.message}` : ""}`)];
+  if (state.pending) results.push(warn("update-pending", "Update", `${state.pending.record.to} was installed and has not yet run for a minute without failing (start ${state.pending.attempts})`, "penny-cua update --rollback if it keeps failing"));
+  return results;
+}
+
 export async function runDoctor(ctx: DoctorContext, resolveAgent: (name: string) => { command: string; args: string[]; env?: Record<string, string> }): Promise<CheckResult[]> {
   const results = [
     ...checkRuntime(),
     ...checkState(ctx.paths, ctx.configFile),
     ...checkBrowser(ctx.config),
+    ...(await checkDisplay(ctx.config)),
     ...checkDesktop(ctx.config),
     ...checkAgent(ctx.config, resolveAgent),
     ...checkServer(ctx.config, ctx.paths),
     ...checkIntegrations(ctx.config),
+    ...(await checkService(ctx.serviceStatus)),
+    ...checkUpdates(ctx.config, ctx.paths),
   ];
   if (ctx.probeAgent) results.push(...(await probeAgent(resolveAgent(ctx.config.defaultAgent))));
   return results;

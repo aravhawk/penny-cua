@@ -58,7 +58,8 @@ const limitsConfig = z.object({
 });
 
 const browserConfig = z.object({
-  headless: z.boolean().default(false),
+  /** "auto": a window only when this user has a live desktop session, else headless. true forces headless; false asks for a window and falls back to headless when none exists. */
+  headless: z.union([z.boolean(), z.literal("auto")]).default("auto"),
   /** Chromium/Chrome binary. Auto-detected (chromium, chromium-browser, google-chrome) when omitted; required on arm64 if not on PATH. */
   executablePath: z.string().optional(),
   /** Display for headed mode (e.g. ":0" or Wayland socket handled by the browser). Auto when omitted. */
@@ -72,6 +73,10 @@ const browserConfig = z.object({
   args: z.array(z.string()).default([]),
   /** Click with a human-like pointer path and timing (agent-browser's `human` mode). */
   humanize: z.boolean().default(true),
+  /** "lean": the 17 tools tasks use, with terse descriptions (about an eighth of the token cost of "full"). */
+  tools: z.enum(["lean", "full"]).default("lean"),
+  /** Longest text result a browser tool hands the agent, in characters (0 = no cap). */
+  maxOutputChars: z.number().int().min(0).default(12_000),
   proxy: z.string().optional(),
 });
 
@@ -151,6 +156,16 @@ const scheduleConfig = z.object({
     .default([]),
 });
 
+const updateConfig = z.object({
+  /** "stable": the newest release (npm latest, or the newest v* tag for a git checkout). "edge": the newest commit or pre-release. */
+  channel: z.enum(["stable", "edge"]).default("stable"),
+  /** Stay on this version (npm) or tag, branch or commit (git). */
+  pin: z.string().optional(),
+  intervalHours: z.number().min(1).default(24),
+  /** "require" refuses releases whose signature or provenance cannot be verified; "auto" refuses only the ones that fail verification. */
+  verify: z.enum(["auto", "require"]).default("auto"),
+});
+
 const callbackConfig = z.object({
   /** Default webhook for tasks without callbackUrl. */
   url: z.string().url().optional(),
@@ -174,6 +189,9 @@ export const configSchema = z.object({
   email: emailConfig.default({}),
   schedule: scheduleConfig.default(scheduleConfig.parse({})),
   callbacks: callbackConfig.default(callbackConfig.parse({})),
+  /** The daemon updates itself between tasks and restarts. Set false to update by hand with `penny-cua update`. */
+  autoUpdate: z.boolean().default(true),
+  update: updateConfig.default(updateConfig.parse({})),
   /** Where state lives. Env PENNY_CUA_HOME overrides. */
   home: z.string().optional(),
   logLevel: z.enum(["debug", "info", "warn", "error"]).default("info"),

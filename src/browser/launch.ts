@@ -5,6 +5,7 @@ import type { Config } from "../config/schema.js";
 import type { TaskSpec } from "../types.js";
 import { writeJsonFile } from "../util/fs.js";
 import { chromeVersion, findChrome } from "./binary.js";
+import { displayArgs, type BrowserMode } from "./display.js";
 
 const STEALTH_ARGS = [
   "--disable-blink-features=AutomationControlled",
@@ -51,12 +52,13 @@ export function sanitizeProfileName(name: string): string {
   return clean || "default";
 }
 
-export function planLaunch(config: Config, spec: TaskSpec, opts: { profilesDir: string; session: string }): LaunchPlan {
+export function planLaunch(config: Config, spec: TaskSpec, opts: { profilesDir: string; session: string; mode: BrowserMode }): LaunchPlan {
   const b = config.browser;
-  const headless = spec.headless ?? b.headless;
+  const { mode } = opts;
+  const headless = mode.headless;
   const executablePath = findChrome(config);
   const profileDir = join(opts.profilesDir, sanitizeProfileName(spec.profile ?? "default"));
-  const args = [...(b.stealth ? STEALTH_ARGS : []), `--lang=${b.locale}`, `--window-size=${b.viewport.width},${b.viewport.height}`, ...b.args];
+  const args = [...(b.stealth ? STEALTH_ARGS : []), `--lang=${b.locale}`, `--window-size=${b.viewport.width},${b.viewport.height}`, ...displayArgs(mode), ...b.args];
   const userAgent = b.stealth || b.userAgent ? buildUserAgent(executablePath, b.userAgent) : undefined;
   const cfg: Record<string, unknown> = {
     headed: !headless,
@@ -68,9 +70,9 @@ export function planLaunch(config: Config, spec: TaskSpec, opts: { profilesDir: 
   if (userAgent) cfg["userAgent"] = userAgent;
   if (b.proxy) cfg["proxy"] = b.proxy;
   const domains = spec.allowedDomains?.length ? spec.allowedDomains.join(",") : undefined;
-  const env: Record<string, string> = { AGENT_BROWSER_SESSION: opts.session, AGENT_BROWSER_NO_VERSION_CHECK: "1" };
+  const env: Record<string, string> = { ...mode.env, AGENT_BROWSER_SESSION: opts.session, AGENT_BROWSER_NO_VERSION_CHECK: "1" };
   if (domains) env["AGENT_BROWSER_ALLOWED_DOMAINS"] = domains;
-  if (b.display) env["DISPLAY"] = b.display;
+  if (b.display && !headless) env["DISPLAY"] = b.display;
   return { config: cfg, env, executablePath, headless, profileDir };
 }
 

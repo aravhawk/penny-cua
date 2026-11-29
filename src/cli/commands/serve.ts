@@ -2,6 +2,8 @@ import type { Command } from "commander";
 import { createApp } from "../../app.js";
 import { createStdioServer } from "../../server/mcp.js";
 import { TokenStore } from "../../server/auth/tokens.js";
+import { createLogger } from "../../util/logger.js";
+import { RESTART_EXIT_CODE, recoverFromBadUpdate, startUpdateLoop } from "../../update/auto.js";
 import { serveHttp } from "./serve-http.js";
 import type { LoadedConfig } from "../../config/load.js";
 import type { ConfigInput } from "../../config/schema.js";
@@ -9,6 +11,7 @@ import type { ConfigInput } from "../../config/schema.js";
 interface ServeOptions {
   stdio?: boolean;
   headless?: boolean;
+  headed?: boolean;
   host?: string;
   port?: number;
 }
@@ -18,14 +21,20 @@ export function register(program: Command, load: (overrides?: ConfigInput) => Lo
     .command("serve")
     .description("Start the daemon: MCP server (Streamable HTTP by default, or stdio), task engine, schedules, notifiers")
     .option("--stdio", "serve MCP over stdin/stdout instead of HTTP (for clients that launch penny-cua themselves)")
-    .option("--headless", "run Chromium without a window")
+    .option("--headless", "always run Chromium without a window")
+    .option("--headed", "open a window when a desktop session exists (falls back to headless)")
     .option("--host <host>", "bind address (default 127.0.0.1)")
     .option("--port <n>", "port (default 8787)", (v) => Number(v))
     .action(async (o: ServeOptions) => {
       const overrides: ConfigInput = {};
       if (o.headless) overrides.browser = { headless: true };
+      else if (o.headed) overrides.browser = { headless: false };
       if (o.host || o.port) overrides.server = { host: o.host, port: o.port };
       const { config, paths, file } = load(overrides);
+      if (!o.stdio && (await recoverFromBadUpdate(config, paths, createLogger({ level: config.logLevel })))) {
+        process.exitCode = RESTART_EXIT_CODE;
+        return;
+      }
       const app = await createApp({ config, paths });
       app.startScheduler();
 
@@ -44,7 +53,20 @@ export function register(program: Command, load: (overrides?: ConfigInput) => Lo
       }
 
       const tokens = new TokenStore(paths.tokensFile, { defaultTtlDays: config.server.tokenTtlDays });
-      const handle = await serveHttp({ config, paths, engine: app.engine, vault: app.vault, logger: app.logger, tokens }, { onShutdown: () => app.close() });
+      let stopDaemon: () => Promise<void> = async () => undefined;
+      const stopUpdates = startUpdateLoop({
+        config,
+        paths,
+        engine: app.engine,
+        logger: app.logger,
+        onUpdated: (version) => {
+          if (process.env["PENNY_CUA_SERVICE"] !== "1") return app.logger.info(`updated to ${version}; restart penny-cua to use it`);
+          process.exitCode = RESTART_EXIT_CODE;
+          void stopDaemon();
+        },
+      });
+      const handle = await serveHttp({ config, paths, engine: app.engine, vault: app.vault, logger: app.logger, tokens }, { onShutdown: async () => { stopUpdates(); await app.close(); } });
+      stopDaemon = handle.stop;
       const url = `${handle.server.url}/mcp`;
       process.stderr.write(`penny-cua listening on ${url}\n`);
       if ((await tokens.list()).length === 0) process.stderr.write("No client tokens yet. Create one with: penny-cua token create <name>\n");

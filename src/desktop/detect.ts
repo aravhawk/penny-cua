@@ -34,7 +34,7 @@ export function detectDesktop(config: Config, opts: { env?: Env; plat?: NodeJS.P
     return caps;
   }
   if (session === "none") {
-    notes.push("No graphical session found (no DISPLAY or WAYLAND_DISPLAY). Run penny-cua inside the desktop session; headed browser tasks still work through Xvfb.");
+    notes.push("No graphical session is reachable for this user, so desktop automation is off. Browser tasks run headless and are unaffected.");
     return caps;
   }
   const bin = resolveAgentDesktop(config);
@@ -64,7 +64,7 @@ export function detectDesktop(config: Config, opts: { env?: Env; plat?: NodeJS.P
   return caps;
 }
 
-export function desktopMcpServer(config: Config, caps: DesktopCapabilities): McpServerSpec | undefined {
+export function desktopMcpServer(config: Config, caps: DesktopCapabilities, sourceEnv: Env = process.env): McpServerSpec | undefined {
   if (!caps.available) return undefined;
   const bin = resolveAgentDesktop(config);
   if (!bin) return undefined;
@@ -72,7 +72,7 @@ export function desktopMcpServer(config: Config, caps: DesktopCapabilities): Mcp
   if (caps.session === "x11" || caps.session === "macos") args.push("--headed");
   const env: Record<string, string> = {};
   for (const key of ["PATH", "HOME", "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XDG_SESSION_TYPE", "DBUS_SESSION_BUS_ADDRESS"]) {
-    const value = process.env[key];
+    const value = sourceEnv[key];
     if (value) env[key] = value;
   }
   return { name: "desktop", command: bin.command, args, env };

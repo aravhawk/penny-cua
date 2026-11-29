@@ -109,6 +109,7 @@ export class TaskRun {
   private ended: { status: RunOutcome["status"]; error: string } | undefined;
   private finished: TaskResult | undefined;
   private interrupted = false;
+  private toolNames: string[] = [];
   private readonly inbox: string[] = [];
   private deadline = 0;
   private deadlineTimer: NodeJS.Timeout | undefined;
@@ -222,7 +223,11 @@ export class TaskRun {
     const agent = resolveAgentConfig(this.config, task.agent);
     const token = rpc.issueToken(this.taskId, this.redactor);
 
-    this.env = await deps.browserFactory({ taskId: this.taskId, spec: task.spec, rpc: { endpoint: rpc.endpoint, token }, taskDir });
+    const log = (level: "info" | "warn", text: string): void => {
+      this.logger[level](text);
+      this.host.emit(this.taskId, { type: "log", level, text });
+    };
+    this.env = await deps.browserFactory({ taskId: this.taskId, spec: task.spec, rpc: { endpoint: rpc.endpoint, token }, taskDir, log });
     if (this.ended || this.interrupted) return;
 
     const ctx = this.createContext(taskDir, this.env);
@@ -233,6 +238,7 @@ export class TaskRun {
     };
     const tools: ToolDefinition[] = [...createBuiltinTools(ctx, task.spec, hooks), ...(deps.identityToolsFactory?.(ctx) ?? [])];
     rpc.setTools(this.taskId, tools);
+    this.toolNames = tools.map((t) => t.name);
 
     const relay = deps.relayCommand ?? defaultRelayCommand();
     const mcpServers = [
@@ -281,6 +287,7 @@ export class TaskRun {
       spec: task.spec,
       limits: { maxSteps: this.maxSteps, timeoutSec: this.timeoutMs / 1000, ...(this.budgetUsd !== undefined ? { budgetUsd: this.budgetUsd } : {}) },
       skillsDir: this.host.deps.paths.skillsDir,
+      toolNames: this.toolNames,
       ...(this.env.desktop ? { desktop: this.env.desktop } : {}),
       ...(prev ? { resume: { taskId: prev.id, prompt: prev.spec.prompt, ...(prev.result ? { summary: prev.result.summary } : {}), sessionRestored: restored } } : {}),
       ...(this.opts.recovery ? { recovery: this.opts.recovery } : {}),

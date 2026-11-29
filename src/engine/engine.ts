@@ -27,6 +27,8 @@ import { ToolsRpcServer } from "./tools/rpc-server.js";
 import { createWebhookSender, type WebhookEvent, type WebhookSender } from "./webhook.js";
 
 const DEFAULT_WAIT_MS = 30_000;
+/** How many daemon restarts a task is resumed through before it is failed, so a task that keeps killing the daemon cannot loop. */
+const MAX_RECOVERIES = 3;
 const MAX_PROMPT_CHARS = 50_000;
 const MAX_MESSAGE_CHARS = 8_000;
 
@@ -125,10 +127,12 @@ class TaskEngine implements PennyEngine {
     clearTimeout(this.pumpTimer);
     const runs = [...this.entries.values()].filter((e) => e.run);
     for (const entry of runs) entry.run?.interrupt();
+    let giveUp: NodeJS.Timeout | undefined;
     await Promise.race([
       Promise.allSettled(runs.map((e) => e.run && this.waitSettled(e))),
-      new Promise((resolve) => setTimeout(resolve, (this.deps.killGraceMs ?? 4000) + 3000)),
+      new Promise((resolve) => (giveUp = setTimeout(resolve, (this.deps.killGraceMs ?? 4000) + 3000))),
     ]);
+    clearTimeout(giveUp);
     for (const notifier of this.deps.notifiers ?? []) await notifier.stop().catch(() => undefined);
     await this.control?.close().catch(() => undefined);
     await this.rpc.stop();
@@ -146,7 +150,7 @@ class TaskEngine implements PennyEngine {
       const { task } = entry;
       if (task.status !== "running" && task.status !== "waiting_input") continue;
       const runtime = this.store.readRuntime(task.id);
-      const resumable = Boolean(runtime.sessionId && runtime.resumable) && (runtime.recoveries ?? 0) < 1;
+      const resumable = Boolean(runtime.sessionId && runtime.resumable) && (runtime.recoveries ?? 0) < MAX_RECOVERIES;
       const wasWaiting = task.status === "waiting_input";
       if (resumable) {
         entry.recovery = { ...(task.pendingQuestion ? { unansweredQuestion: task.pendingQuestion.prompt } : {}) };

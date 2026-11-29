@@ -7,28 +7,30 @@ sudo apt install -y chromium
 git clone https://github.com/aravhawk/penny-cua && cd penny-cua
 npm install && npm run build && npm link
 npm i -g command-code && cmd login
-penny-cua init && penny-cua doctor --probe
+penny-cua setup
 ```
 
-Run penny-cua inside the desktop session (Pi Connect screen sharing, VNC, or the local display) and Chromium opens headed, so you can watch. Google ships no arm64 Linux Chrome; the distro `chromium` works. For a headless Pi add `--headless` or `browser.headless`.
+Google ships no arm64 Linux Chrome; the distro `chromium` works. Desktop automation on Wayland: agent-desktop reads the AT-SPI accessibility tree, so it can click and type into named controls. Wayland blocks synthetic pointer and keyboard input from ordinary clients, so coordinate clicks and raw key presses are unavailable; `doctor` reports this and the agent is told. Use the browser for web content.
 
-Desktop automation on Wayland: agent-desktop reads the AT-SPI accessibility tree, so it can click and type into named controls. Wayland blocks synthetic pointer and keyboard input from ordinary clients, so coordinate clicks and raw key presses are unavailable; `doctor` reports this and the agent is told. Use the browser for web content.
+## Display
 
-## systemd
+penny-cua never needs a display configured. For each task it looks for a live session: first the environment (`WAYLAND_DISPLAY`, `DISPLAY`), then, so an SSH shell or a service still finds the desktop, this user's own Wayland sockets in `/run/user/<uid>` and X11 sockets in `/tmp/.X11-unix`. Only sockets owned by the same user that answer a connection are used. With none, or on a Mac without a GUI login, the task runs headless, and the choice is written to the task log (`browser: headless (no graphical session found for this user)`). `browser.headless`, `--headless`, `--headed` and `PENNY_CUA_HEADLESS` override it; see [CONFIGURATION.md](CONFIGURATION.md).
 
-For a desktop host, install the user unit so the daemon shares your graphical session:
+## Background service
 
 ```bash
-mkdir -p ~/.config/systemd/user && cp deploy/systemd/penny-cua.service ~/.config/systemd/user/
-# edit ExecStart to the absolute path from: command -v penny-cua
-systemctl --user daemon-reload && systemctl --user enable --now penny-cua
-loginctl enable-linger "$USER"
-journalctl --user -u penny-cua -f
+penny-cua service install      # writes the unit, starts it now and at every boot
+penny-cua service status       # running, healthy, starts at boot, keeps running after logout
+penny-cua service logs -f      # journalctl --user on Linux, the log file on macOS
+penny-cua service restart
+penny-cua service uninstall
 ```
 
-If the service starts before the compositor, import the session variables: `systemctl --user import-environment WAYLAND_DISPLAY DISPLAY XDG_RUNTIME_DIR`. Put `PENNY_CUA_VAULT_PASSPHRASE` (mode 600) in `~/.penny-cua/service.env` if the vault uses a passphrase.
+On Linux this is a systemd user unit (`~/.config/systemd/user/penny-cua.service`) with `Restart=on-failure`; `install` also runs `loginctl enable-linger` so it starts at boot and survives logout, and tells you the `sudo` command if that is refused. On macOS it is a launchd agent (`~/Library/LaunchAgents/ai.penny-cua.plist`) that starts at login, so turn on automatic login for unattended reboots. The unit records the `PATH` it was installed with, because service managers start with one that lacks npm and nvm directories, and runs `serve --headless`; `service install --headed` lets tasks use a desktop session when one exists.
 
-For a server without a desktop use `deploy/systemd/penny-cua-headless.service`, which runs as a dedicated user with browser tasks headless.
+On shutdown (stop, restart, update, reboot) running tasks are saved and the next start resumes them from their saved agent session, up to three times per task. A passphrase-protected vault cannot be unlocked by a service that cannot prompt: put `PENNY_CUA_VAULT_PASSPHRASE=...` in `~/.penny-cua/service.env` (mode 600), or use a key-file vault (`penny-cua vault passwd --method keyfile`).
+
+For a multi-user server, `deploy/systemd/penny-cua-headless.service` is a hardened system unit that runs as a dedicated user.
 
 ## Public access with Cloudflare Tunnel
 

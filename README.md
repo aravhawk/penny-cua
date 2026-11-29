@@ -23,16 +23,23 @@ Needs Node 22+, Chromium or Chrome, and an ACP agent. This uses [Command Code](h
 ```bash
 git clone https://github.com/aravhawk/penny-cua && cd penny-cua
 npm install && npm run build && npm link
-npm i -g command-code
-cmd login                      # once
-penny-cua doctor --probe       # checks Chromium, display, agent login
+npm i -g command-code && cmd login
+penny-cua setup                # checks the machine, the agent login, creates a vault, installs the service
 penny-cua run "Open news.ycombinator.com and return the top 3 titles as JSON"
 ```
 
-* **Raspberry Pi OS (arm64):** `sudo apt install chromium` first. Run it inside the desktop session and the browser is visible in Pi Connect. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
-* **Linux x64:** install `chromium` or Google Chrome.
-* **macOS:** Chrome is picked up from `/Applications`.
-* No display (a server)? Add `--headless`.
+* **Raspberry Pi OS (arm64):** `sudo apt install chromium` first. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+* **Linux x64:** install `chromium` or Google Chrome. **macOS:** Chrome is picked up from `/Applications`.
+* **Display:** you never configure one. A window opens only if you have a live desktop session, otherwise the browser runs headless. Force either with `--headless` or `--headed`.
+
+## Run it in the background
+
+```bash
+penny-cua service install      # systemd user unit (Linux) or launchd agent (macOS): headless, starts at boot, restarts on failure
+penny-cua service status       # also: logs -f, restart, uninstall
+```
+
+Running tasks are saved on shutdown and resume after a restart. The service updates itself between tasks: stable releases only, verified before they are installed, rolled back if the new version does not start (`autoUpdate: false` turns it off; details in [docs/UPDATES.md](docs/UPDATES.md)).
 
 ## Use it from another agent
 
@@ -70,7 +77,7 @@ Everything is optional. A typical `~/.penny-cua/config.json`:
 {
   "defaultAgent": "command-code",
   "limits": { "maxSteps": 60, "timeoutSec": 900, "budgetUsd": 0.25, "dailyBudgetUsd": 2 },
-  "browser": { "headless": false },
+  "browser": { "headless": "auto" },
   "server": { "publicUrl": "https://penny.example.com", "trustProxy": true },
   "notifiers": { "telegram": { "botToken": { "env": "PENNY_TELEGRAM_TOKEN" }, "chatId": "123456789" } }
 }
@@ -87,7 +94,7 @@ The cheapest setup I know is Command Code's Go plan ($1 a month plus fees at the
 
 ## Running it
 
-systemd units, a Cloudflare Tunnel config and Telegram/Discord notifications are covered in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). The design is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md);
+The service, display handling, a Cloudflare Tunnel config and Telegram/Discord notifications are covered in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). The design is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md);
 what is and is not protected is in [docs/THREAT-MODEL.md](docs/THREAT-MODEL.md).
 
 ## Status

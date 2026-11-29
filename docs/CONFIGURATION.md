@@ -15,7 +15,9 @@ Values that hold credentials accept a literal, `{"env": "NAME"}`, or `{"vault": 
 | `limits.questionTimeoutSec` | 1800 | How long a question waits for an answer. |
 | `limits.budgetUsd` | none | Per-task spend cap. |
 | `limits.dailyBudgetUsd` | none | Rolling 24-hour spend cap across tasks. |
-| `browser.headless` | false | Headed Chromium is the default so you can watch it. |
+| `browser.headless` | `auto` | `auto` opens a window only when this user has a live Wayland or X11 session (macOS: a GUI login) and otherwise runs headless. `true` always runs headless. `false` asks for a window and still falls back to headless when none exists. The mode picked is logged on every task. `--headless`, `--headed` and `PENNY_CUA_HEADLESS=1\|0\|auto` override it. |
+| `browser.tools` | `lean` | `lean` offers the 17 browser tools tasks use; `full` offers agent-browser's whole core set at about seven times the token cost. |
+| `browser.maxOutputChars` | 12000 | Longest text a browser tool returns to the agent (0 = no cap). |
 | `browser.executablePath` | auto | Chromium or Chrome binary. Found on `PATH` otherwise. |
 | `browser.stealth` | true | No automation flag, a normal desktop user agent. |
 | `browser.humanize` | true | Clicks use a human-like pointer path. |
@@ -38,6 +40,8 @@ Values that hold credentials accept a literal, `{"env": "NAME"}`, or `{"vault": 
 | `schedule.cron` | [] | Recurring tasks: `{name, cron, timezone, task: {prompt, ...}, enabled}`. Run while `serve` runs. |
 | `callbacks.url`, `secret` | | Default webhook for tasks without `callbackUrl`; `secret` signs the body. |
 | `callbacks.allowedHosts` | [] | Webhook hosts allowed even if they resolve to private addresses. |
+| `autoUpdate` | true | The daemon updates itself between tasks. See [UPDATES.md](UPDATES.md). |
+| `update.channel`, `pin`, `intervalHours`, `verify` | `stable`, none, 24, `auto` | Which releases to follow, a version or ref to stay on, how often to check, and whether an unverifiable release is refused (`require`) or only a failing one (`auto`). |
 | `logLevel` | `info` | `debug`, `info`, `warn`, `error`; logs go to stderr. |
 
 ## Environment
@@ -45,4 +49,5 @@ Values that hold credentials accept a literal, `{"env": "NAME"}`, or `{"vault": 
 | Variable | Purpose |
 | --- | --- |
 | `PENNY_CUA_HOME`, `PENNY_CUA_CONFIG` | State directory and config file. |
+| `PENNY_CUA_HEADLESS` | `1`, `0` or `auto`: the same as `browser.headless`. |
 | `PENNY_CUA_VAULT_PASSPHRASE`, `PENNY_CUA_VAULT_PASSPHRASE_FILE` | Unlock a passphrase-protected vault without a prompt (headless servers). |

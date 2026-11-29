@@ -17,7 +17,7 @@ const limits = { maxSteps: 80, timeoutSec: 1200 };
 describe("buildPrompt", () => {
   it("covers role, snapshot-first browsing, secrets, HITL and the finish contract", () => {
     const text = buildPrompt({ spec: { prompt: "Find the price of X" }, limits });
-    for (const needle of ["snapshot", "@e12", "finish_task", "ask_human", "never ask for, read, type or print passwords", "Find the price of X"]) expect(text).toContain(needle);
+    for (const needle of ["snapshot", "@e12", "finish_task", "ask_human", "Never ask for, read, type or print passwords", "Find the price of X"]) expect(text).toContain(needle);
     expect(text).not.toContain("# Desktop");
   });
 

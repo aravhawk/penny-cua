@@ -17,6 +17,7 @@ interface RunOptions {
   timeout?: number;
   budget?: number;
   headless?: boolean;
+  headed?: boolean;
   desktop?: boolean;
   allowDomain?: string[];
   schema?: string;
@@ -77,7 +78,8 @@ export function register(program: Command, load: () => LoadedConfig): void {
     .option("--max-steps <n>", "tool-call cap", num)
     .option("--timeout <sec>", "wall-clock cap in seconds", num)
     .option("--budget <usd>", "spend cap in USD", num)
-    .option("--headless", "run Chromium without a window")
+    .option("--headless", "always run Chromium without a window")
+    .option("--headed", "open a window when a desktop session exists (falls back to headless)")
     .option("--no-desktop", "do not offer desktop automation")
     .option("--allow-domain <domain>", "restrict browsing to a domain (repeatable)", collect)
     .option("--schema <file>", "JSON Schema file describing the structured result")
@@ -99,7 +101,7 @@ export function register(program: Command, load: () => LoadedConfig): void {
         maxSteps: o.maxSteps,
         timeoutSec: o.timeout,
         budgetUsd: o.budget,
-        headless: o.headless,
+        headless: o.headless ? true : o.headed ? false : undefined,
         desktop: o.desktop === false ? false : undefined,
         allowedDomains: o.allowDomain,
         scheduleHint: o.offPeak ? "off_peak" : undefined,

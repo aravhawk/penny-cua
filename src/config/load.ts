@@ -15,6 +15,28 @@ function parseJsonc(text: string): unknown {
   return JSON.parse(text.replace(/^\s*\/\/.*$/gm, ""));
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Overlay `over` on `base`, descending into plain objects so a partial override keeps its sibling settings. */
+function mergeConfig(base: Record<string, unknown>, over: Record<string, unknown>): Record<string, unknown> {
+  const out = { ...base };
+  for (const [key, value] of Object.entries(over)) {
+    if (value === undefined) continue;
+    const current = out[key];
+    out[key] = isPlainObject(current) && isPlainObject(value) ? mergeConfig(current, value) : value;
+  }
+  return out;
+}
+
+const HEADLESS_ENV: Record<string, boolean | "auto"> = { "1": true, true: true, "0": false, false: false, auto: "auto" };
+
+/** The config file exactly as written (comments stripped), or an empty object when there is none. */
+export function readRawConfig(file: string): Record<string, unknown> {
+  return existsSync(file) ? (parseJsonc(readFileSync(file, "utf8")) as Record<string, unknown>) : {};
+}
+
 export function loadConfig(opts: { file?: string; home?: string; overrides?: ConfigInput } = {}): LoadedConfig {
   const home = pennyHome(opts.home);
   const p = paths(home);
@@ -25,7 +47,9 @@ export function loadConfig(opts: { file?: string; home?: string; overrides?: Con
     raw = parseJsonc(readFileSync(file, "utf8")) as Record<string, unknown>;
     used = file;
   }
-  const parsed = configSchema.parse({ ...raw, ...opts.overrides, home: opts.home ?? (raw["home"] as string | undefined) });
+  const fromEnv = HEADLESS_ENV[process.env["PENNY_CUA_HEADLESS"]?.toLowerCase() ?? ""];
+  const merged = mergeConfig(fromEnv === undefined ? raw : mergeConfig(raw, { browser: { headless: fromEnv } }), (opts.overrides ?? {}) as Record<string, unknown>);
+  const parsed = configSchema.parse({ ...merged, home: opts.home ?? (raw["home"] as string | undefined) });
   const finalPaths = parsed.home ? paths(parsed.home) : p;
   return { config: parsed, paths: finalPaths, file: used };
 }

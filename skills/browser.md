@@ -1,8 +1,8 @@
 # Browsing
-- Work from accessibility snapshots, not screenshots. Take a snapshot, act on the @refs it lists (for example @e12), and re-snapshot only after the page changed (navigation, dialog, new content). Refs go stale after navigation.
-- Prefer compact or interactive-only snapshots and single-value getters over full-page dumps.
-- Use a direct URL when you know it; skip search engines for known sites. Dismiss cookie banners with one click.
-- Screenshots or vision only when the snapshot cannot answer: canvas, maps, captcha, unlabeled icon buttons. For evidence use `take_screenshot_artifact` instead of looking at images.
-- Fill every field of a form, submit once, then confirm success from the next snapshot. Do not resubmit blindly.
-- Stay in one tab and close popups. Wait by re-snapshotting, never by sleeping in a loop.
-- Downloads land in the task downloads folder automatically; name the files in your summary.
+- Work from snapshots, not screenshots. Snapshot after navigating, then act on the @refs (for example @e12). Refs go stale after navigation.
+- Keep snapshots small: `interactive: true` when you only need to click or fill, `selector` for one region, `delta: true` to see only what changed after an action. `read` returns an article as text; `get_text` returns one element.
+- To extract data (titles, prices, a table), prefer `eval` with a short script that returns just those values, or `read`, over snapshotting the whole page.
+- Use a direct URL when you know it. Dismiss a cookie banner with one click.
+- Fill every field, submit once, confirm from the next snapshot. Do not resubmit blindly.
+- Wait with `wait_for_text` or `wait_for_load`, not by polling.
+- Use `take_screenshot_artifact` for evidence instead of looking at images.

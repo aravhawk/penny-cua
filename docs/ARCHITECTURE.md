@@ -24,7 +24,8 @@ ACP agent and returns a structured result.
 | `src/engine` | Task lifecycle: queue, caps, usage and cost, ACP client and presets, human-in-the-loop, prompt and skills, artifacts, webhooks, cron, notifiers. See [ENGINE.md](ENGINE.md). |
 | `src/server` | MCP server (stdio and Streamable HTTP) and its auth: tokens, rate limit, lockout, audit log, OAuth. See [SERVER.md](SERVER.md). |
 | `src/vault`, `src/identity` | Encrypted vault; the tools that use it: fill secrets, TOTP, email codes, captchas, payments. See [VAULT.md](VAULT.md), [IDENTITY.md](IDENTITY.md). |
-| `src/browser`, `src/desktop` | agent-browser launch plan, the redacting MCP proxy, a secret-safe `BrowserDriver`; agent-desktop detection. |
+| `src/browser`, `src/desktop` | Display detection (headed or headless per task), agent-browser launch plan, the redacting MCP proxy with its lean tool set and snapshot compaction, a secret-safe `BrowserDriver`; agent-desktop detection. |
+| `src/service`, `src/update` | The systemd and launchd service; self-update for git and npm installs with staging, verification and rollback. See [DEPLOYMENT.md](DEPLOYMENT.md), [UPDATES.md](UPDATES.md). |
 | `src/doctor` | The checks behind `penny-cua doctor`. |
 | `src/cli`, `src/app.ts` | The commander CLI and `createApp`, the composition root. |
 | `src/types.ts`, `src/config`, `src/util` | Contracts shared across modules, the config schema, small helpers. |
