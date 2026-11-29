@@ -127,10 +127,12 @@ class TaskEngine implements PennyEngine {
     clearTimeout(this.pumpTimer);
     const runs = [...this.entries.values()].filter((e) => e.run);
     for (const entry of runs) entry.run?.interrupt();
+    let giveUp: NodeJS.Timeout | undefined;
     await Promise.race([
       Promise.allSettled(runs.map((e) => e.run && this.waitSettled(e))),
-      new Promise((resolve) => setTimeout(resolve, (this.deps.killGraceMs ?? 4000) + 3000)),
+      new Promise((resolve) => (giveUp = setTimeout(resolve, (this.deps.killGraceMs ?? 4000) + 3000))),
     ]);
+    clearTimeout(giveUp);
     for (const notifier of this.deps.notifiers ?? []) await notifier.stop().catch(() => undefined);
     await this.control?.close().catch(() => undefined);
     await this.rpc.stop();

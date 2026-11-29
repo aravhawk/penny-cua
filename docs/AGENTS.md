@@ -31,6 +31,8 @@ The agent runs as your OS user with a minimal environment (see [THREAT-MODEL.md]
 
 Every task reports `usage`: tokens, dollars, steps. The dollar figure is the agent's own when it reports one (`costSource: "agent"`); otherwise tokens are priced with the agent's `pricing` (`"estimated"`); with no signal at all it is `"unknown"` and caps cannot be enforced, which is logged.
 
+The token count is the agent's context size added up over its model calls, because every call re-reads the whole conversation; most of it is cheap cache hits, which is why a task that reports 240k tokens can cost under a cent. What penny-cua adds to that context on every call is small and covered by a size test (`src/engine/token-budget.test.ts`): about 2.8k tokens with no vault (a 17-tool browser set at about 1k, penny's own tools and skills at about 1.8k) and about 5.2k with a vault and a mailbox, down from about 13k when the full tool set and every skill were always sent. Skills and tools for the vault, email and payments are only offered when a vault or mailbox exists. Snapshots are the other big cost: they are compacted and capped at `browser.maxOutputChars`, and the agent is told to use `eval`, `read`, `selector` and `delta` instead of re-snapshotting a whole page.
+
 Caps are enforced by the engine whatever the agent does: `limits.maxSteps`, `limits.timeoutSec`, `limits.budgetUsd` per task and `limits.dailyBudgetUsd` across tasks. A task can lower these but not raise them.
 
 ## Off-peak scheduling

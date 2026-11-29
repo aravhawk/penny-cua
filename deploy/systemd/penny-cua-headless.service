@@ -16,6 +16,7 @@ ExecStart=/usr/bin/env penny-cua serve --headless
 Restart=on-failure
 RestartSec=5
 Environment=PENNY_CUA_HOME=/var/lib/penny-cua
+Environment=PENNY_CUA_SERVICE=1
 EnvironmentFile=-/etc/penny-cua/service.env
 NoNewPrivileges=true
 PrivateTmp=true
