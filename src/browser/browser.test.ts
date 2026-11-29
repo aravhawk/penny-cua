@@ -9,6 +9,7 @@ import { configSchema } from "../config/schema.js";
 import { detectDesktop, sessionType } from "../desktop/detect.js";
 import { selfCommand } from "../util/self.js";
 import { findChrome, resolveAgentBrowser } from "./binary.js";
+import type { BrowserMode } from "./display.js";
 import { createBrowserFactory } from "./env.js";
 import { planLaunch, sanitizeProfileName } from "./launch.js";
 import { redactResult } from "./proxy.js";
@@ -16,18 +17,21 @@ import type { Paths } from "../config/paths.js";
 import { paths as makePaths } from "../config/paths.js";
 
 const config = configSchema.parse({});
+const HEADED: BrowserMode = { headless: false, env: { DISPLAY: ":7" }, reason: "test", session: "x11" };
+const HEADLESS: BrowserMode = { headless: true, env: {}, reason: "test" };
 
 describe("launch plan", () => {
   it("builds a headed, stealth, persistent-profile plan by default", () => {
-    const plan = planLaunch(config, { prompt: "x", profile: "My Site!" }, { profilesDir: "/p", session: "pc-1" });
+    const plan = planLaunch(config, { prompt: "x", profile: "My Site!" }, { profilesDir: "/p", session: "pc-1", mode: HEADED });
     expect(plan.headless).toBe(false);
+    expect(plan.env["DISPLAY"]).toBe(":7");
     expect(plan.config["headed"]).toBe(true);
     expect(plan.config["profile"]).toBe("/p/my-site");
     expect(String(plan.config["args"])).toContain("AutomationControlled");
     expect(plan.env["AGENT_BROWSER_SESSION"]).toBe("pc-1");
   });
-  it("honors per-task headless and allowed domains", () => {
-    const plan = planLaunch(config, { prompt: "x", headless: true, allowedDomains: ["a.com", "b.com"] }, { profilesDir: "/p", session: "s" });
+  it("runs headless without display variables and passes allowed domains", () => {
+    const plan = planLaunch(config, { prompt: "x", allowedDomains: ["a.com", "b.com"] }, { profilesDir: "/p", session: "s", mode: HEADLESS });
     expect(plan.config["headed"]).toBe(false);
     expect(plan.env["AGENT_BROWSER_ALLOWED_DOMAINS"]).toBe("a.com,b.com");
   });
@@ -113,7 +117,7 @@ describe.skipIf(!hasBrowser)("real browser (agent-browser + Chromium)", () => {
 
   it("fills secrets directly, and the redacting proxy hides them from the agent", async () => {
     const factory = createBrowserFactory(configSchema.parse({ browser: { headless: true, args: process.env["CI"] ? ["--no-sandbox"] : [] } }), p);
-    const env = await factory({ taskId: "tsk1", spec: { prompt: "x", desktop: false }, rpc: { endpoint: rpcUrl, token: "t" }, taskDir: dir });
+    const env = await factory({ taskId: "tsk1", spec: { prompt: "x", desktop: false }, rpc: { endpoint: rpcUrl, token: "t" }, taskDir: dir, log: () => undefined });
     const self = selfCommand();
     expect(env.mcpServers[0]?.args.at(-1)).toBe("browser-mcp");
     const server = env.mcpServers[0]!;

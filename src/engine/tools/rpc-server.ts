@@ -23,10 +23,23 @@ interface Registration {
   redactor: Redactor;
 }
 
-function toInfo(tool: ToolDefinition): RpcToolInfo {
-  const schema = z.toJSONSchema(z.object(tool.input), { io: "input", unrepresentable: "any" }) as Record<string, unknown>;
-  delete schema["$schema"];
-  return { name: tool.name, description: tool.description, inputSchema: schema };
+/** Validation keywords the agent does not need to see; the daemon enforces them with zod on every call. */
+const HIDDEN_KEYWORDS = new Set(["$schema", "minLength", "maxLength", "minItems", "maxItems", "minimum", "maximum", "pattern", "propertyNames"]);
+
+function slimSchema(node: unknown): unknown {
+  if (Array.isArray(node)) return node.map(slimSchema);
+  if (typeof node !== "object" || node === null) return node;
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(node)) {
+    if (HIDDEN_KEYWORDS.has(key) || (key === "additionalProperties" && value === false)) continue;
+    out[key] = key === "properties" && typeof value === "object" && value !== null ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, slimSchema(v)])) : slimSchema(value);
+  }
+  return out;
+}
+
+export function toolInfo(tool: ToolDefinition): RpcToolInfo {
+  const schema = z.toJSONSchema(z.object(tool.input), { io: "input", unrepresentable: "any" });
+  return { name: tool.name, description: tool.description, inputSchema: slimSchema(schema) as Record<string, unknown> };
 }
 
 function errorResult(text: string): ToolResult {
@@ -128,7 +141,7 @@ export class ToolsRpcServer {
     if (!reg) return send(res, 401, { error: "unauthorized" });
     const route = `${req.method} ${(req.url ?? "").split("?")[0]}`;
 
-    if (route === "GET /tools") return send(res, 200, { tools: [...reg.tools.values()].map(toInfo) });
+    if (route === "GET /tools") return send(res, 200, { tools: [...reg.tools.values()].map(toolInfo) });
 
     if (route === "POST /redact") {
       const body = await readJsonObject(req, MAX_BODY_BYTES);

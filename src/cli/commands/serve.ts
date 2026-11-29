@@ -9,6 +9,7 @@ import type { ConfigInput } from "../../config/schema.js";
 interface ServeOptions {
   stdio?: boolean;
   headless?: boolean;
+  headed?: boolean;
   host?: string;
   port?: number;
 }
@@ -18,12 +19,14 @@ export function register(program: Command, load: (overrides?: ConfigInput) => Lo
     .command("serve")
     .description("Start the daemon: MCP server (Streamable HTTP by default, or stdio), task engine, schedules, notifiers")
     .option("--stdio", "serve MCP over stdin/stdout instead of HTTP (for clients that launch penny-cua themselves)")
-    .option("--headless", "run Chromium without a window")
+    .option("--headless", "always run Chromium without a window")
+    .option("--headed", "open a window when a desktop session exists (falls back to headless)")
     .option("--host <host>", "bind address (default 127.0.0.1)")
     .option("--port <n>", "port (default 8787)", (v) => Number(v))
     .action(async (o: ServeOptions) => {
       const overrides: ConfigInput = {};
       if (o.headless) overrides.browser = { headless: true };
+      else if (o.headed) overrides.browser = { headless: false };
       if (o.host || o.port) overrides.server = { host: o.host, port: o.port };
       const { config, paths, file } = load(overrides);
       const app = await createApp({ config, paths });

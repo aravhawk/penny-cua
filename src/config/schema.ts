@@ -58,7 +58,8 @@ const limitsConfig = z.object({
 });
 
 const browserConfig = z.object({
-  headless: z.boolean().default(false),
+  /** "auto": a window only when this user has a live desktop session, else headless. true forces headless; false asks for a window and falls back to headless when none exists. */
+  headless: z.union([z.boolean(), z.literal("auto")]).default("auto"),
   /** Chromium/Chrome binary. Auto-detected (chromium, chromium-browser, google-chrome) when omitted; required on arm64 if not on PATH. */
   executablePath: z.string().optional(),
   /** Display for headed mode (e.g. ":0" or Wayland socket handled by the browser). Auto when omitted. */
@@ -72,6 +73,10 @@ const browserConfig = z.object({
   args: z.array(z.string()).default([]),
   /** Click with a human-like pointer path and timing (agent-browser's `human` mode). */
   humanize: z.boolean().default(true),
+  /** "lean": the 17 tools tasks use, with terse descriptions (about a fifth of the token cost of "full"). */
+  tools: z.enum(["lean", "full"]).default("lean"),
+  /** Longest text result a browser tool hands the agent, in characters (0 = no cap). */
+  maxOutputChars: z.number().int().min(0).default(16_000),
   proxy: z.string().optional(),
 });
 

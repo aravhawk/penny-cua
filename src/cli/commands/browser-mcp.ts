@@ -20,6 +20,8 @@ export function register(program: Command): void {
         upstream,
         upstreamArgs: ["--config", configFile, "mcp", "--tools", "core"],
         humanize: Boolean(process.env["PENNY_BROWSER_HUMANIZE"]),
+        lean: process.env["PENNY_BROWSER_TOOLS"] !== "full",
+        maxOutputChars: Number(process.env["PENNY_BROWSER_MAX_CHARS"] ?? 0),
         redact: rpcRedactor(endpoint, token),
       });
     });

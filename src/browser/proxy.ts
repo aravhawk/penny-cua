@@ -4,6 +4,7 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult, type Tool } from "@modelcontextprotocol/sdk/types.js";
 import type { ResolvedBinary } from "./binary.js";
+import { allowedArguments, leanTools } from "./lean.js";
 
 export type RedactFn = (text: string) => Promise<string>;
 
@@ -37,12 +38,27 @@ export async function redactResult(result: CallToolResult, redact: RedactFn): Pr
   }
 }
 
+/** Cut a text part that would flood the model's context, and say how to ask for less. */
+export function truncateResult(result: CallToolResult, maxChars: number): CallToolResult {
+  if (maxChars <= 0) return result;
+  const content = (result.content ?? []).map((part) => {
+    if (part.type !== "text" || part.text.length <= maxChars) return part;
+    const omitted = part.text.length - maxChars;
+    return { ...part, text: `${part.text.slice(0, maxChars)}\n[penny-cua: ${omitted} more characters omitted; narrow the request with a selector, interactive=true or get_text]` };
+  });
+  return { ...result, content };
+}
+
 export interface ProxyOptions {
   upstream: ResolvedBinary;
   upstreamArgs: string[];
   redact: RedactFn;
   /** Add `human: true` to clicks so pointer movement looks like a person's. */
   humanize?: boolean;
+  /** Offer only the lean tool set with terse descriptions (default true). */
+  lean?: boolean;
+  /** Longest text result handed to the agent; 0 disables the cap. */
+  maxOutputChars?: number;
 }
 
 /**
@@ -66,13 +82,23 @@ export async function runBrowserProxy(opts: ProxyOptions): Promise<void> {
     cursor = page.nextCursor;
   } while (cursor);
 
-  const server = new Server({ name: "browser", version: "0.1.0" }, { capabilities: { tools: {} }, instructions: client.getInstructions() });
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }));
+  const lean = opts.lean !== false;
+  const surface = lean ? leanTools(tools) : { tools, instructions: client.getInstructions() };
+  const maxChars = opts.maxOutputChars ?? 0;
+  const server = new Server({ name: "browser", version: "0.1.0" }, { capabilities: { tools: {} }, ...(surface.instructions ? { instructions: surface.instructions } : {}) });
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: surface.tools }));
   server.setRequestHandler(CallToolRequestSchema, async (req) => {
-    const { name, arguments: args } = req.params;
+    const { name, arguments: given } = req.params;
+    let args: Record<string, unknown> = given ?? {};
+    if (lean) {
+      const allowed = allowedArguments(name);
+      if (!allowed) return { isError: true, content: [{ type: "text", text: `unknown tool ${name}` }] };
+      args = Object.fromEntries(Object.entries(args).filter(([key]) => allowed.includes(key)));
+      if (name === "agent_browser_snapshot") args = { compact: true, ...args };
+    }
     const humanize = opts.humanize && (name === "agent_browser_click" || name === "agent_browser_dblclick");
     const result = (await client.callTool({ name, arguments: humanize ? { human: true, ...args } : args })) as CallToolResult;
-    return redactResult(result, opts.redact);
+    return truncateResult(await redactResult(result, opts.redact), maxChars);
   });
   const stdio = new StdioServerTransport();
   const shutdown = async () => {

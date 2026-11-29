@@ -30,6 +30,8 @@ interface BrowserFactoryContext {
   /** Per-task tools RPC endpoint and bearer token (for the redacting browser proxy). */
   rpc: { endpoint: string; token: string };
   taskDir: string;
+  /** Writes to the task's event log. */
+  log: (level: "info" | "warn", text: string) => void;
 }
 
 export type BrowserFactory = (ctx: BrowserFactoryContext) => Promise<BrowserEnvironment>;

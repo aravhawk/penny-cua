@@ -2,6 +2,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { accessSync, constants, existsSync, readFileSync, statSync } from "node:fs";
 import { arch, platform, totalmem } from "node:os";
 import { chromeVersion, findChrome, resolveAgentBrowser, resolveAgentDesktop } from "../browser/binary.js";
+import { resolveBrowserMode } from "../browser/display.js";
 import type { Config } from "../config/schema.js";
 import type { Paths } from "../config/paths.js";
 import { detectDesktop } from "../desktop/detect.js";
@@ -69,19 +70,13 @@ function checkBrowser(config: Config): CheckResult[] {
   } else {
     results.push(ok("chrome", "Chromium/Chrome", `${chromeVersion(chrome) ?? "found"} at ${chrome}`));
   }
-  const headless = config.browser.headless;
-  const hasDisplay = Boolean(process.env["DISPLAY"] || process.env["WAYLAND_DISPLAY"]);
-  if (!headless && !hasDisplay && platform() === "linux") {
-    const xvfb = spawnSync("which", ["Xvfb"], { encoding: "utf8" }).status === 0;
-    results.push(
-      xvfb
-        ? info("display", "Display", "No DISPLAY/WAYLAND_DISPLAY; agent-browser will start Xvfb for headed mode (not watchable).")
-        : warn("display", "Display", "Headed mode needs a display and none was found.", "Run inside the desktop session (Pi Connect screen sharing), install Xvfb, or set browser.headless=true / use --headless."),
-    );
-  } else if (!headless) {
-    results.push(ok("display", "Display", process.env["WAYLAND_DISPLAY"] ? "Wayland" : process.env["DISPLAY"] ? `X11 ${process.env["DISPLAY"]}` : "native"));
-  }
   return results;
+}
+
+async function checkDisplay(config: Config): Promise<CheckResult[]> {
+  const mode = await resolveBrowserMode(config.browser.headless);
+  const setting = config.browser.headless === "auto" ? "auto" : config.browser.headless ? "headless" : "window preferred";
+  return [(mode.fellBack ? warn : ok)("display", "Browser mode", `${mode.reason} [browser.headless: ${setting}]`, mode.fellBack ? "Set browser.headless to \"auto\" or true, or log in to the desktop session." : undefined)];
 }
 
 function checkDesktop(config: Config): CheckResult[] {
@@ -198,6 +193,7 @@ export async function runDoctor(ctx: DoctorContext, resolveAgent: (name: string)
     ...checkRuntime(),
     ...checkState(ctx.paths, ctx.configFile),
     ...checkBrowser(ctx.config),
+    ...(await checkDisplay(ctx.config)),
     ...checkDesktop(ctx.config),
     ...checkAgent(ctx.config, resolveAgent),
     ...checkServer(ctx.config, ctx.paths),

@@ -1,9 +1,3 @@
 # Asking the human (`ask_human`)
-Ask only when blocked and nobody else can unblock you:
-- code: a one-time code (SMS, authenticator, email) you cannot get from vault or email tools. Try those first.
-- approval: a physical step such as "tap Yes on your phone", a passkey or hardware-key prompt. Say exactly what to do. Answer is done or cannot.
-- choice: the request is ambiguous; give 2-6 concrete options.
-- text: missing information you cannot find (a name, an order number).
-- Anything irreversible the task did not clearly authorize.
-
-One short question per call, no secrets, `include_screenshot` when the human needs to see the page. After the answer, re-snapshot and continue. On timeout or "cannot", do not retry in a loop: call `finish_task` with outcome partial or failure and say what blocked you. Never use `ask_human` to chat or report progress.
+Ask only when blocked and nothing else can unblock you. kinds: code (a one-time code you cannot get from the vault or email tools), approval (a physical step such as "tap Yes on your phone"; answer is done or cannot), choice (2-6 concrete options for an ambiguous request), text (missing information you cannot find).
+One short question per call, no secrets. Set `include_screenshot` when the human must see the page. After the answer, re-snapshot and continue. On timeout or "cannot", do not retry: finish with partial or failure and say what blocked you. Never use it to chat or report progress.

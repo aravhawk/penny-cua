@@ -9,6 +9,7 @@ import { PennyError } from "../util/errors.js";
 import { selfCommand } from "../util/self.js";
 import { resolveAgentBrowser } from "./binary.js";
 import { AgentBrowserDriver } from "./driver.js";
+import { resolveBrowserMode } from "./display.js";
 import { planLaunch, writeLaunchConfig } from "./launch.js";
 
 const PASS_ENV = ["PATH", "HOME", "USER", "LANG", "TMPDIR", "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XDG_SESSION_TYPE", "DBUS_SESSION_BUS_ADDRESS", "XAUTHORITY"];
@@ -22,15 +23,19 @@ export function createBrowserFactory(config: Config, paths: Paths): BrowserFacto
     const binary = resolveAgentBrowser();
     if (!binary) throw new PennyError("agent-browser not found: install it (npm i -g agent-browser) or reinstall penny-cua", "browser_unavailable", 503);
     const session = `pc-${ctx.taskId.replace(/[^a-zA-Z0-9_-]/g, "")}`;
-    const plan = planLaunch(config, ctx.spec, { profilesDir: paths.profilesDir, session });
+    const setting = ctx.spec.headless ?? config.browser.headless;
+    const mode = await resolveBrowserMode(setting, config.browser.display ? { env: { ...process.env, DISPLAY: config.browser.display } } : {});
+    ctx.log(mode.fellBack ? "warn" : "info", `browser: ${mode.reason}`);
+    const plan = planLaunch(config, ctx.spec, { profilesDir: paths.profilesDir, session, mode });
     const runDir = join(paths.runDir, ctx.taskId);
     const configFile = writeLaunchConfig(plan, runDir);
 
-    const env: Record<string, string> = { ...plan.env };
+    const env: Record<string, string> = {};
     for (const key of PASS_ENV) {
       const value = process.env[key];
       if (value) env[key] = value;
     }
+    Object.assign(env, plan.env);
     const driver = new AgentBrowserDriver({ binary, configFile, env });
 
     const self = selfCommand(["browser-mcp"]);
@@ -42,12 +47,15 @@ export function createBrowserFactory(config: Config, paths: Paths): BrowserFacto
         ...env,
         PENNY_BROWSER_CONFIG: configFile,
         PENNY_BROWSER_HUMANIZE: config.browser.humanize ? "1" : "",
+        PENNY_BROWSER_TOOLS: config.browser.tools,
+        PENNY_BROWSER_MAX_CHARS: String(config.browser.maxOutputChars),
         PENNY_TOOLS_ENDPOINT: ctx.rpc.endpoint,
         PENNY_TOOLS_TOKEN: ctx.rpc.token,
       },
     };
-    const desktop = detectDesktop(config);
-    const desktopServer = ctx.spec.desktop === false ? undefined : desktopMcpServer(config, desktop);
+    const desktopEnv = { ...process.env, ...mode.env };
+    const desktop = detectDesktop(config, { env: desktopEnv });
+    const desktopServer = ctx.spec.desktop === false ? undefined : desktopMcpServer(config, desktop, desktopEnv);
 
     return {
       driver,
