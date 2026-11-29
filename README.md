@@ -3,8 +3,7 @@
 Hand browser and desktop tasks from an expensive agent to a cheap one that does them on a real computer.
 
 [![CI](https://github.com/aravhawk/penny-cua/actions/workflows/ci.yml/badge.svg)](https://github.com/aravhawk/penny-cua/actions/workflows/ci.yml)
-[![npm](https://img.shields.io/npm/v/penny-cua)](https://www.npmjs.com/package/penny-cua)
-[![MIT](https://img.shields.io/npm/l/penny-cua)](LICENSE)
+[![MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 Frontier agents are poor value for clicking through forty web pages. penny-cua is the handoff target: an
 [Agent Client Protocol](https://agentclientprotocol.com) client that runs any ACP agent (Command Code with DeepSeek by default) against a real
@@ -19,10 +18,12 @@ Chromium through [agent-browser](https://github.com/vercel-labs/agent-browser), 
 
 ## Quickstart
 
-Needs Node 22+, Chromium or Chrome, and an ACP agent. This uses [Command Code](https://commandcode.ai).
+Needs Node 22+, Chromium or Chrome, and an ACP agent. This uses [Command Code](https://commandcode.ai). penny-cua is installed from source for now; an npm package is coming.
 
 ```bash
-npm i -g penny-cua command-code
+git clone https://github.com/aravhawk/penny-cua && cd penny-cua
+npm install && npm run build && npm link
+npm i -g command-code
 cmd login                      # once
 penny-cua doctor --probe       # checks Chromium, display, agent login
 penny-cua run "Open news.ycombinator.com and return the top 3 titles as JSON"
