@@ -3,6 +3,7 @@ import { accessSync, constants, existsSync, readFileSync, statSync } from "node:
 import { arch, platform, totalmem } from "node:os";
 import { chromeVersion, findChrome, resolveAgentBrowser, resolveAgentDesktop } from "../browser/binary.js";
 import { resolveBrowserMode } from "../browser/display.js";
+import { formatIssue, type ConfigIssue } from "../config/load.js";
 import type { Config } from "../config/schema.js";
 import type { Paths } from "../config/paths.js";
 import { detectDesktop } from "../desktop/detect.js";
@@ -24,6 +25,8 @@ export interface DoctorContext {
   config: Config;
   paths: Paths;
   configFile?: string;
+  /** Keys of the config file that were ignored because they are invalid (from a lenient load). */
+  configIssues?: ConfigIssue[];
   /** Reads the background service state; omitted where services are not supported. */
   serviceStatus?: () => Promise<ServiceStatus>;
   /** Spawn the configured ACP agent and run initialize + session/new (needs network/auth, slower). */
@@ -94,7 +97,7 @@ function checkDesktop(config: Config): CheckResult[] {
   return [status];
 }
 
-function checkState(paths: Paths, configFile?: string): CheckResult[] {
+function checkState(paths: Paths, configFile?: string, configIssues: ConfigIssue[] = []): CheckResult[] {
   const results: CheckResult[] = [];
   results.push(info("home", "State directory", paths.home));
   if (existsSync(paths.home)) {
@@ -108,7 +111,9 @@ function checkState(paths: Paths, configFile?: string): CheckResult[] {
   } else {
     results.push(info("home-missing", "State directory", "will be created on first run"));
   }
-  results.push(configFile ? ok("config", "Config", configFile) : info("config", "Config", "no config file, using defaults (agent: command-code)"));
+  if (configIssues.length > 0) {
+    for (const issue of configIssues) results.push(fail("config", "Config", `${formatIssue(issue)} (ignored; the default is used)`, `Run penny-cua setup to fix it, or edit ${configFile ?? "the config file"}`));
+  } else results.push(configFile ? ok("config", "Config", configFile) : info("config", "Config", "no config file, using defaults (agent: command-code)"));
   results.push(existsSync(paths.vaultFile) ? ok("vault", "Vault", "initialized") : info("vault", "Vault", "not initialized: run `penny-cua vault init` to store logins, TOTP seeds and cards"));
   return results;
 }
@@ -222,7 +227,7 @@ export function checkUpdates(config: Config, paths: Paths): CheckResult[] {
 export async function runDoctor(ctx: DoctorContext, resolveAgent: (name: string) => { command: string; args: string[]; env?: Record<string, string> }): Promise<CheckResult[]> {
   const results = [
     ...checkRuntime(),
-    ...checkState(ctx.paths, ctx.configFile),
+    ...checkState(ctx.paths, ctx.configFile, ctx.configIssues),
     ...checkBrowser(ctx.config),
     ...(await checkDisplay(ctx.config)),
     ...checkDesktop(ctx.config),

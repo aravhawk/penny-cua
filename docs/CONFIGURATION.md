@@ -24,7 +24,7 @@ Values that hold credentials accept a literal, `{"env": "NAME"}`, or `{"vault": 
 | `browser.userAgent`, `viewport`, `locale`, `args`, `proxy`, `display` | | Launch details. |
 | `desktop.enabled` | `auto` | Offer agent-desktop when installed and the platform supports it. |
 | `server.host`, `port` | `127.0.0.1`, 8787 | Bind address. Keep loopback and use a tunnel for remote access. |
-| `server.publicUrl` | | External URL; used in OAuth metadata and the Host allow-list. |
+| `server.publicUrl` | | External URL; used in OAuth metadata and the Host allow-list. A bare host such as `cc.example.com` is read as `https://cc.example.com`; the same goes for every URL setting. |
 | `server.trustProxy` | false | Take the client IP from `CF-Connecting-IP` / `X-Forwarded-For`. |
 | `server.allowedHosts` | | Extra Host/Origin values accepted. |
 | `server.rateLimit`, `lockout`, `maxBodyBytes`, `requestTimeoutMs` | 120 req/min, 5 failures/5 min locks for 15 min, 1 MiB, 120 s | See [SERVER.md](SERVER.md). |

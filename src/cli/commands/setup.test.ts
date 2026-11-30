@@ -1,27 +1,35 @@
 import { describe, expect, it } from "vitest";
 import type { CheckResult } from "../../doctor/checks.js";
+import type { ConfigIssue } from "../../config/load.js";
 import { runSetup, type Prompter, type SetupSteps } from "./setup.js";
 
 const fail = (title: string, fix?: string): CheckResult => ({ id: title, title, status: "fail", detail: "missing", ...(fix ? { fix } : {}) });
 const pass: CheckResult = { id: "ok", title: "ok", status: "pass", detail: "fine" };
 
-function steps(over: Partial<SetupSteps> = {}, answers: { confirm?: boolean[]; agent?: string } = {}): { steps: SetupSteps; said: string[]; saved: string[]; actions: string[] } {
+function steps(over: Partial<SetupSteps> = {}, answers: { confirm?: boolean[]; agent?: string; text?: Record<string, string[]> } = {}): { steps: SetupSteps; said: string[]; saved: string[]; actions: string[]; written: Array<{ path: string[]; text: string | undefined }> } {
   const said: string[] = [];
   const saved: string[] = [];
   const actions: string[] = [];
   const confirms = [...(answers.confirm ?? [true, true, false])];
+  const written: Array<{ path: string[]; text: string | undefined }> = [];
+  const texts = Object.fromEntries(Object.entries(answers.text ?? {}).map(([k, v]) => [k, [...v]]));
   const prompt: Prompter = {
     confirm: async () => confirms.shift() ?? false,
     choose: async (_q, _options, fallback) => answers.agent ?? fallback,
-    text: async (_q, fallback) => fallback,
+    text: async (q, fallback) => Object.entries(texts).find(([k]) => q.includes(k))?.[1].shift() ?? fallback,
   };
   return {
     said,
     saved,
     actions,
+    written,
     steps: {
       say: (t) => said.push(t),
       prompt,
+      configIssues: [],
+      setConfigValue: (path, text) => (written.push({ path, text }), []),
+      discardConfig: () => actions.push("discard"),
+      publicUrl: undefined,
       problems: () => [pass],
       agentProblems: () => [pass],
       probe: async () => [pass],
@@ -90,5 +98,105 @@ describe("runSetup", () => {
     const t = steps({ vault: async () => ({ initialized: true, protection: "passphrase" }) }, { confirm: [true, false] });
     await runSetup(t.steps);
     expect(t.said.join("\n")).toContain("service.env");
+  });
+
+  describe("the public address", () => {
+    const ask = { confirm: [true, true, true] };
+
+    it("turns a bare host into an https URL before saving it", async () => {
+      const t = steps({}, { ...ask, text: { "Public address": ["penny.example.com"] } });
+      await runSetup(t.steps);
+      expect(t.written).toEqual([{ path: ["server", "publicUrl"], text: "https://penny.example.com" }]);
+      expect(t.actions).toContain("token:my-agent");
+    });
+
+    it("asks again after something that is not a web address, and never saves it", async () => {
+      const t = steps({}, { ...ask, text: { "Public address": ["not a url", "ftp://nope", "https://ok.example.com/"] } });
+      await runSetup(t.steps);
+      expect(t.written).toEqual([{ path: ["server", "publicUrl"], text: "https://ok.example.com" }]);
+      expect(t.said.join("\n")).toContain('"not a url" is not a web address');
+    });
+
+    it("asks again when the value is rejected on save", async () => {
+      const t = steps({ setConfigValue: (path, text) => (text === "https://bad.example.com" ? [{ path, message: "refused" }] : []) }, { ...ask, text: { "Public address": ["bad.example.com", "good.example.com"] } });
+      await runSetup(t.steps);
+      expect(t.said.join("\n")).toContain("server.publicUrl: refused");
+    });
+
+    it("gives up after a few bad answers without exiting and still makes the token", async () => {
+      const t = steps({}, { ...ask, text: { "Public address": ["a b", "c d", "e f", "g h"] } });
+      const result = await runSetup(t.steps);
+      expect(t.written).toEqual([]);
+      expect(result.token).toBe(true);
+    });
+
+    it("leaves the address alone when it is left blank", async () => {
+      const t = steps({}, ask);
+      await runSetup(t.steps);
+      expect(t.written).toEqual([]);
+    });
+  });
+
+  describe("the client token", () => {
+    it("asks for the name again when it is empty or too long", async () => {
+      const t = steps({}, { confirm: [true, true, true], text: { "Name for this client": ["   ", "x".repeat(81), "laptop"] } });
+      const result = await runSetup(t.steps);
+      expect(result.token).toBe(true);
+      expect(t.actions).toContain("token:laptop");
+      expect(t.said.join("\n")).toContain("1 to 80 characters");
+    });
+
+    it("reports a token failure and carries on instead of throwing", async () => {
+      const t = steps({ createToken: async () => { throw new Error("disk full"); } }, { confirm: [true, true, true] });
+      const result = await runSetup(t.steps);
+      expect(result.token).toBe(false);
+      expect(result.blocked).toBeUndefined();
+      expect(t.said.join("\n")).toContain("disk full");
+    });
+  });
+
+  describe("an existing config with invalid keys", () => {
+    const issue: ConfigIssue = { path: ["server", "port"], message: "Expected number, received string" };
+
+    it("names the key and saves a corrected value", async () => {
+      const t = steps({ configIssues: [issue] }, { text: { "server.port": ["8787"] } });
+      await runSetup(t.steps);
+      expect(t.said.join("\n")).toContain("server.port: Expected number");
+      expect(t.written).toEqual([{ path: ["server", "port"], text: "8787" }]);
+      expect(t.said.join("\n")).toContain("✔ server.port saved");
+    });
+
+    it("asks again when the corrected value is still invalid", async () => {
+      const t = steps({ configIssues: [issue], setConfigValue: (path, text) => (text === "abc" ? [{ path, message: "still bad" }] : []) }, { text: { "server.port": ["abc", "9000"] } });
+      await runSetup(t.steps);
+      expect(t.said.join("\n")).toContain("server.port: still bad");
+      expect(t.said.join("\n")).toContain("✔ server.port saved");
+    });
+
+    it("keeps the setting untouched when skipped and removing is declined, then carries on", async () => {
+      const t = steps({ configIssues: [issue] }, { confirm: [false, true, true, false] });
+      const result = await runSetup(t.steps);
+      expect(t.written).toEqual([]);
+      expect(result.blocked).toBeUndefined();
+      expect(result.service).toBe("installed");
+      expect(t.said.join("\n")).toContain("stays ignored");
+    });
+
+    it("removes the key when asked to", async () => {
+      const t = steps({ configIssues: [issue] }, { confirm: [true, true, true, false] });
+      await runSetup(t.steps);
+      expect(t.written).toEqual([{ path: ["server", "port"], text: undefined }]);
+    });
+
+    it("offers to move an unreadable file aside, and stops if that is declined", async () => {
+      const broken: ConfigIssue = { path: [], message: "not valid JSON" };
+      const moved = steps({ configIssues: [broken] }, { confirm: [true, true, true, false] });
+      await runSetup(moved.steps);
+      expect(moved.actions[0]).toBe("discard");
+      const kept = steps({ configIssues: [broken] }, { confirm: [false] });
+      const result = await runSetup(kept.steps);
+      expect(result.blocked).toContain("config file");
+      expect(kept.actions).toEqual([]);
+    });
   });
 });
