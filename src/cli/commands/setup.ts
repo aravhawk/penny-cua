@@ -7,9 +7,10 @@ import { parseWebUrl } from "../../config/url.js";
 import { checkAgent, checkBrowser, checkRuntime, probeAgent, type CheckResult } from "../../doctor/checks.js";
 import { AGENT_PRESETS, resolveAgentConfig } from "../../engine/acp/presets.js";
 import { buildAgentEnv } from "../../engine/acp/env.js";
-import { installService, type InstallResult } from "../../service/manager.js";
+import { installService, serviceStatus, type InstallResult } from "../../service/manager.js";
 import { TokenStore, parseScopes } from "../../server/auth/tokens.js";
 import { errorMessage } from "../../util/errors.js";
+import { checkPort, nextFreePort, parsePort, type PortCheck } from "../../util/port.js";
 import { selfCommand } from "../../util/self.js";
 import { openVaultForCli } from "../../vault/index.js";
 import { serverBaseUrl } from "./token.js";
@@ -45,6 +46,14 @@ export interface SetupSteps {
   serviceSupported: boolean;
   installService(): Promise<InstallResult>;
   createToken(name: string): Promise<{ token: string; url: string }>;
+  /** The port the server listens on now (the default when none is saved). */
+  serverPort: number;
+  /** Whether the server can listen on that port: it is free, or our own running service already holds it. */
+  portAvailable(port: number): Promise<PortCheck>;
+  /** A port typed on the command line (--port): skips the question. */
+  requestedPort?: number;
+  /** Where a tunnel should point for a port, such as http://127.0.0.1:8787. */
+  tunnelTarget(port: number): string;
   agentNames: string[];
   defaultAgent: string;
 }
@@ -54,6 +63,7 @@ export interface SetupResult {
   vault: "kept" | "created" | "skipped" | "failed";
   service: "installed" | "skipped" | "unsupported" | "failed";
   token: boolean;
+  port?: number;
   /** Stopped before finishing, with what to do. */
   blocked?: string;
 }
@@ -115,8 +125,38 @@ async function askPublicUrl(steps: SetupSteps): Promise<void> {
   say("  Public address left unchanged.");
 }
 
+/** Offer a free port (the current one when it is free, else the next free one) and ask until the answer is usable. Enter takes the offer. */
+async function choosePort(steps: SetupSteps): Promise<{ port: number } | { blocked: string }> {
+  const { say, prompt } = steps;
+  const suggested = (await steps.portAvailable(steps.serverPort)).ok ? steps.serverPort : await nextFreePort(steps.serverPort + 1, (p) => steps.portAvailable(p));
+  let port = suggested;
+  if (steps.requestedPort !== undefined) {
+    const free = await steps.portAvailable(steps.requestedPort);
+    if (!free.ok) return { blocked: `--port: ${free.reason}. Pick another port, or leave --port out to be offered a free one.` };
+    port = steps.requestedPort;
+  } else {
+    if (suggested !== steps.serverPort) say(`  Port ${steps.serverPort} is taken on this machine; suggesting ${suggested}.`);
+    let chosen = false;
+    for (let attempt = 0; attempt < MAX_TRIES && !chosen; attempt++) {
+      const parsed = parsePort(await prompt.text("Port for the server (it listens on this machine only; a tunnel connects to it)", String(suggested)));
+      const free = parsed.ok ? await steps.portAvailable(parsed.port) : parsed;
+      if (parsed.ok && free.ok) {
+        port = parsed.port;
+        chosen = true;
+      } else say(`  ✘ ${"reason" in free ? free.reason : ""}`);
+    }
+    if (!chosen) say(`  Using ${suggested}.`);
+  }
+  if (port !== steps.serverPort) {
+    const problems = steps.setConfigValue(["server", "port"], String(port));
+    if (problems.length > 0) return { blocked: `Could not save the port: ${showIssues(problems).trim()}` };
+  }
+  say(`  ✔ Port ${port}`);
+  return { port };
+}
+
 /** Ask for a client name and create a token for it. */
-async function createClientToken(steps: SetupSteps): Promise<boolean> {
+async function createClientToken(steps: SetupSteps, port: number): Promise<boolean> {
   const { say, prompt } = steps;
   for (let attempt = 0; attempt < MAX_TRIES; attempt++) {
     const name = (await prompt.text("Name for this client (1-80 characters)", "my-agent")).trim();
@@ -126,7 +166,7 @@ async function createClientToken(steps: SetupSteps): Promise<boolean> {
     }
     try {
       const { token, url } = await steps.createToken(name);
-      say(`  ✔ Token for ${name} (shown once): ${token}\n    MCP endpoint: ${url}/mcp\n    Remote access through a Cloudflare Tunnel: docs/DEPLOYMENT.md`);
+      say(`  ✔ Token for ${name} (shown once): ${token}\n    MCP endpoint: ${url}/mcp\n    Remote access: point your Cloudflare Tunnel hostname at ${steps.tunnelTarget(port)} (docs/DEPLOYMENT.md)`);
       return true;
     } catch (err) {
       say(`  ✘ ${errorMessage(err)}`);
@@ -146,7 +186,7 @@ export async function runSetup(steps: SetupSteps): Promise<SetupResult> {
     if (blocked) return { ...result, blocked };
   }
 
-  say("1/5 Environment");
+  say("1/6 Environment");
   const problems = steps.problems().filter((r) => r.status === "fail");
   if (problems.length > 0) {
     say(problems.map(show).join("\n"));
@@ -154,7 +194,7 @@ export async function runSetup(steps: SetupSteps): Promise<SetupResult> {
   }
   say("  ✔ Node, agent-browser and Chromium are ready");
 
-  say("2/5 Agent");
+  say("2/6 Agent");
   const agent = await prompt.choose("Which ACP agent should do the work?", steps.agentNames, steps.savedAgent() ?? steps.defaultAgent);
   result.agent = agent;
   const missing = steps.agentProblems(agent).filter((r) => r.status === "fail");
@@ -172,7 +212,7 @@ export async function runSetup(steps: SetupSteps): Promise<SetupResult> {
   steps.saveAgent(agent);
   say(`  ✔ ${agent} starts and is logged in`);
 
-  say("3/5 Vault");
+  say("3/6 Vault");
   const vault = await steps.vault();
   if (vault.initialized) {
     result.vault = "kept";
@@ -182,14 +222,19 @@ export async function runSetup(steps: SetupSteps): Promise<SetupResult> {
     say(result.vault === "created" ? "  ✔ Vault created" : "  ✘ Vault creation failed; run penny-cua vault init later");
   } else say("  Skipped. Run penny-cua vault init when you want one.");
 
-  say("4/5 Other agents");
+  say("4/6 Port");
+  const chosen = await choosePort(steps);
+  if ("blocked" in chosen) return { ...result, blocked: chosen.blocked };
+  result.port = chosen.port;
+
+  say("5/6 Other agents");
   if (await prompt.confirm("Create a token so another agent (Claude Code, Cursor, ...) can hand tasks to penny-cua?", false)) {
     await askPublicUrl(steps);
-    result.token = await createClientToken(steps);
+    result.token = await createClientToken(steps, chosen.port);
     if (!result.token) say("  No token created. penny-cua token create <name> makes one later.");
   } else say("  Skipped. penny-cua token create <name> makes one later.");
 
-  say("5/5 Background service");
+  say("6/6 Background service");
   if (!steps.serviceSupported) {
     result.service = "unsupported";
     say("  Not supported on this system; run penny-cua serve under your own process manager.");
@@ -249,12 +294,19 @@ export function register(program: Command, load: () => LoadedConfig): void {
     .description("First-run wizard: check the machine, pick and log in the agent, create the vault, install the background service")
     .option("-y, --yes", "accept every default without asking")
     .option("-a, --agent <name>", "agent to set up (default: the configured one)")
-    .action(async (o: { yes?: boolean; agent?: string }) => {
+    .option("-p, --port <n>", "port for the server (default: ask, suggesting a free one)")
+    .action(async (o: { yes?: boolean; agent?: string; port?: string }) => {
       const loaded = load();
       const { config, paths, location } = loaded;
       const agentNames = [...new Set([...Object.keys(AGENT_PRESETS), ...Object.keys(config.agents)])];
       if (o.agent && !agentNames.includes(o.agent)) {
         console.error(`penny-cua: unknown agent "${o.agent}". Choose one of: ${agentNames.join(", ")}`);
+        process.exitCode = 2;
+        return;
+      }
+      const requested = o.port === undefined ? undefined : parsePort(o.port);
+      if (requested && !requested.ok) {
+        console.error(`penny-cua: --port: ${requested.reason}`);
         process.exitCode = 2;
         return;
       }
@@ -299,6 +351,13 @@ export function register(program: Command, load: () => LoadedConfig): void {
           },
           agentNames,
           defaultAgent: config.defaultAgent,
+          serverPort: config.server.port,
+          ...(requested?.ok ? { requestedPort: requested.port } : {}),
+          portAvailable: async (port) => {
+            const own = await serviceStatus(serviceContext(loaded)).catch(() => undefined);
+            return own?.running && port === config.server.port ? { ok: true } : checkPort(port, config.server.host);
+          },
+          tunnelTarget: (port) => `http://${["0.0.0.0", "::"].includes(config.server.host) ? "127.0.0.1" : config.server.host}:${port}`,
         });
         if (result.blocked) {
           console.log(`\nStopped: ${result.blocked}`);

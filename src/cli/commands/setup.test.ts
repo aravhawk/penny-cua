@@ -43,6 +43,9 @@ function steps(over: Partial<SetupSteps> = {}, answers: { confirm?: boolean[]; a
       createToken: async (name) => (actions.push(`token:${name}`), { token: "pc_abc", url: "http://127.0.0.1:8787" }),
       agentNames: ["command-code", "opencode"],
       defaultAgent: "command-code",
+      serverPort: 8787,
+      portAvailable: async () => ({ ok: true }),
+      tunnelTarget: (port) => `http://127.0.0.1:${port}`,
       ...over,
     },
   };
@@ -214,5 +217,71 @@ describe("runSetup", () => {
       expect(result.blocked).toContain("config file");
       expect(kept.actions).toEqual([]);
     });
+  });
+});
+
+describe("runSetup port", () => {
+  const busy = (...ports: number[]) => async (port: number) => (ports.includes(port) ? { ok: false as const, reason: `port ${port} is already in use on 127.0.0.1` } : { ok: true as const });
+  const portSteps = (over: Partial<SetupSteps>, text: string[] = []) => {
+    const t = steps(over, { text: { Port: text } });
+    return t;
+  };
+
+  it("offers the current port when it is free, keeps it, and writes nothing", async () => {
+    const t = portSteps({});
+    const result = await runSetup(t.steps);
+    expect(result.port).toBe(8787);
+    expect(t.written).toEqual([]);
+  });
+
+  it("offers the next free port when the current one is taken, and saves it on Enter", async () => {
+    const asked: string[] = [];
+    const t = steps({ portAvailable: busy(8787, 8788) });
+    const ask = t.steps.prompt.text;
+    t.steps.prompt.text = async (q, fallback) => (asked.push(`${q} [${fallback}]`), ask(q, fallback));
+    const result = await runSetup(t.steps);
+    expect(asked.find((q) => q.startsWith("Port"))).toMatch(/\[8789\]$/);
+    expect(t.said.join("\n")).toContain("Port 8787 is taken on this machine; suggesting 8789");
+    expect(result.port).toBe(8789);
+    expect(t.written).toEqual([{ path: ["server", "port"], text: "8789" }]);
+  });
+
+  it("asks again for a port that is not a number or is in use", async () => {
+    const t = portSteps({ portAvailable: busy(9000) }, ["abc", "9000", "9001"]);
+    const result = await runSetup(t.steps);
+    const said = t.said.join("\n");
+    expect(said.match(/a port is a whole number from 1 to 65535/g)).toHaveLength(1);
+    expect(said).toContain("port 9000 is already in use");
+    expect(result.port).toBe(9001);
+    expect(t.written).toEqual([{ path: ["server", "port"], text: "9001" }]);
+  });
+
+  it("falls back to the offered port after repeated bad answers", async () => {
+    const t = portSteps({}, ["x", "y", "z"]);
+    const result = await runSetup(t.steps);
+    expect(result.port).toBe(8787);
+    expect(t.said.join("\n")).toContain("Using 8787.");
+  });
+
+  it("--port skips the question, and a taken one stops before the service is touched", async () => {
+    const ok = steps({ requestedPort: 9100 });
+    expect((await runSetup(ok.steps)).port).toBe(9100);
+    expect(ok.written).toEqual([{ path: ["server", "port"], text: "9100" }]);
+
+    const taken = steps({ requestedPort: 9100, portAvailable: busy(9100) });
+    const result = await runSetup(taken.steps);
+    expect(result.blocked).toContain("--port: port 9100 is already in use");
+    expect(taken.actions).not.toContain("service");
+    expect(taken.written).toEqual([]);
+  });
+
+  it("points the tunnel line at the chosen port", async () => {
+    const t = portSteps({ tunnelTarget: (port) => `http://127.0.0.1:${port}` }, ["9222"]);
+    t.steps.prompt.confirm = (() => {
+      const answers = [true, true, true];
+      return async () => answers.shift() ?? false;
+    })();
+    await runSetup(t.steps);
+    expect(t.said.join("\n")).toContain("point your Cloudflare Tunnel hostname at http://127.0.0.1:9222");
   });
 });
