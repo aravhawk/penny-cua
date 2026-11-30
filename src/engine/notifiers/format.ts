@@ -7,8 +7,9 @@ const SUMMARY_CHARS = 1500;
 export function questionLines(task: Task, question: Question): string[] {
   const lines = [`penny-cua needs input (${task.id})`, `Task: ${truncate(task.spec.prompt.replace(/\s+/g, " "), 120)}`, "", question.prompt];
   if (question.payment) {
-    const { amount, currency, merchant, url } = question.payment;
+    const { amount, currency, merchant, url, approvalUrl } = question.payment;
     lines.push(`Payment: ${amount} ${currency}${merchant ? ` at ${merchant}` : ""}${url ? ` (${url})` : ""}`);
+    if (approvalUrl) lines.push(`Approve in Link: ${approvalUrl}`);
   }
   return lines;
 }
@@ -51,7 +52,7 @@ export function instructionFor(kind: QuestionKind, options?: string[]): string {
     case "approval":
       return 'Reply "done" once finished, or "cannot".';
     case "payment":
-      return 'Reply "approve" or "deny".';
+      return 'Payments are approved in the Link app, not here. Reply "approve" to re-check once you have, or "deny" to cancel.';
   }
 }
 

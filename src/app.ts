@@ -42,7 +42,7 @@ export async function createApp(opts: { config: Config; paths: Paths; logger?: L
     redactor,
     logger,
     browserFactory: createBrowserFactory(config, paths),
-    identityToolsFactory: (ctx) => createIdentityTools(ctx, undefined, { vault: existsSync(paths.vaultFile), email: Boolean(config.email.imap || config.email.gmail) }),
+    identityToolsFactory: (ctx) => createIdentityTools(ctx, undefined, { vault: existsSync(paths.vaultFile), email: Boolean(config.email.imap || config.email.gmail), payments: existsSync(paths.linkAuthFile) }),
     notifiers,
   });
   await engine.start();

@@ -9,7 +9,8 @@ export type VaultErrorReason =
   | "unsupported_version"
   | "keychain_unavailable"
   | "not_found"
-  | "invalid_input";
+  | "invalid_input"
+  | "cards_not_stored";
 
 /** Every vault failure. `code` is `vault_<reason>`; messages never contain secret values. */
 export class VaultError extends PennyError {

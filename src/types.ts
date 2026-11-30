@@ -109,7 +109,7 @@ export interface Question {
   /** What the human or calling agent sees. Never contains secret values. */
   prompt: string;
   options?: string[];
-  payment?: { amount: string; currency: string; merchant?: string; url?: string };
+  payment?: { amount: string; currency: string; merchant?: string; url?: string; approvalUrl?: string };
   /** Optional artifact id (e.g. a screenshot) to help the human decide. */
   screenshotArtifactId?: string;
   createdAt: string;
@@ -263,7 +263,7 @@ export interface RunnerContext {
   browser: BrowserDriver;
   redactor: Redactor;
   /** Pause the task, ask a human / the calling agent, resume on answer (throws on timeout). */
-  ask(question: NewQuestion): Promise<Answer>;
+  ask(question: NewQuestion, opts?: { signal?: AbortSignal }): Promise<Answer>;
   /** Persist an artifact in the task directory and emit an event. */
   saveArtifact(input: { name: string; kind: ArtifactRef["kind"]; mime: string; data: Buffer | string }): Promise<ArtifactRef>;
   /** Free-form audit/log sink for the task. Never log secret values. */
@@ -317,13 +317,15 @@ export interface DesktopCapabilities {
 
 /* ------------------------------------------------------------------ vault */
 
-export type SecretKind = "login" | "totp" | "card" | "api_key" | "note" | "generic";
+export type SecretKind = "login" | "totp" | "api_key" | "note" | "generic";
+
+/** Card numbers are never stored any more (payments go through Link). Records from older vaults still load so they can be listed and deleted, and are refused everywhere else. */
+export type StoredKind = SecretKind | "card";
 
 /** Field names the vault knows per kind; custom kinds use "generic" with arbitrary fields. */
 export const SECRET_FIELDS: Record<SecretKind, readonly string[]> = {
   login: ["username", "password", "url", "totp"],
   totp: ["seed", "issuer", "account"],
-  card: ["number", "exp_month", "exp_year", "cvc", "name", "zip", "billing_address"],
   api_key: ["key", "service"],
   note: ["text"],
   generic: [],
@@ -341,7 +343,7 @@ export interface SecretInput {
 /** What the agent / MCP clients may see. Never any secret field value. */
 export interface SecretPreview {
   id: string;
-  kind: SecretKind;
+  kind: StoredKind;
   label: string;
   site?: string;
   /** Field names present (e.g. ["username","password","totp"]). */

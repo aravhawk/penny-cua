@@ -16,6 +16,7 @@ import { register as registerInfo } from "./commands/info.js";
 import { register as registerService } from "./commands/service.js";
 import { register as registerSetup } from "./commands/setup.js";
 import { register as registerUpdate } from "./commands/update.js";
+import { register as registerPayments } from "./commands/payments.js";
 import { VERSION } from "../version.js";
 
 const program = new Command("penny-cua")
@@ -48,6 +49,7 @@ registerInfo(program, load);
 registerService(program, load);
 registerSetup(program, loadLenient);
 registerUpdate(program, load);
+registerPayments(program, load);
 registerTasksCommand(program, { load });
 const lazy = {
   get config() {

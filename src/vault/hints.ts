@@ -1,4 +1,4 @@
-import type { SecretKind } from "../types.js";
+import type { StoredKind } from "../types.js";
 
 /** Fields whose stored value is public enough to keep out of the redactor. */
 export const PUBLIC_FIELDS: ReadonlySet<string> = new Set(["url", "issuer", "service", "exp_month", "exp_year"]);
@@ -9,7 +9,7 @@ function maskText(value: string): string {
 }
 
 /** Masked hint for a field, or undefined when the field must show nothing (passwords, seeds, CVCs, ...). */
-export function hintFor(kind: SecretKind, field: string, value: string): string | undefined {
+export function hintFor(kind: StoredKind, field: string, value: string): string | undefined {
   switch (field) {
     case "username":
     case "account": {

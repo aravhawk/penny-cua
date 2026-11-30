@@ -6,6 +6,7 @@ import { SecretRedactor } from "../util/redact.js";
 import { VaultError } from "./errors.js";
 import { FAKE_TOTP_SEED, fake } from "../../tests/helpers/fake.js";
 import { memoryKeychain } from "../../tests/helpers/memory-keychain.js";
+import { plantLegacyCard } from "../../tests/helpers/legacy-card.js";
 import { createVault, type VaultOptions } from "./vault.js";
 
 const FAST_KDF = { opslimit: 1, memlimit: 8 * 1024 * 1024 };
@@ -153,7 +154,7 @@ describe("records", () => {
 
   it("validates kinds, fields and required values", async () => {
     await expect(v.add({ kind: "login", label: "x", fields: { username: "u" } })).rejects.toThrow(/needs password or totp/);
-    await expect(v.add({ kind: "card", label: "x", fields: { number: "4242424242424242", bogus: "1" } })).rejects.toThrow(/not valid for kind card/);
+    await expect(v.add({ kind: "login", label: "x", fields: { password: "p", bogus: "1" } })).rejects.toThrow(/not valid for kind login/);
     await expect(v.add({ kind: "note", label: " ", fields: { text: "x" } })).rejects.toThrow(/Label/);
     await expect(v.add({ kind: "totp", label: "t", fields: { seed: "not base32 !!" } })).rejects.toThrow(/base32/);
     await expect(v.add({ kind: "generic", label: "g", fields: {} })).rejects.toThrow(/at least one/);
@@ -161,10 +162,33 @@ describe("records", () => {
     expect(await v.getField(g.id, "anything")).toBe("value-123");
   });
 
-  it("masks card previews and never lists cvc", async () => {
-    const card = await v.add({ kind: "card", label: "Visa", fields: { number: "4242 4242 4242 4242", cvc: "123", name: "Alice Smith", exp_month: "12", exp_year: "2030" } });
-    expect(card.hints).toEqual({ number: "•••• 4242", name: "A*** S***" });
-    expect(JSON.stringify(card)).not.toMatch(/4242 4242|123/);
+  it("refuses to store a card", async () => {
+    await expect(v.add({ kind: "card" as never, label: "Visa", fields: { number: "4242424242424242" } })).rejects.toThrow(/does not store card numbers.*Link/);
+    expect(await reasonOf(v.add({ kind: "card" as never, label: "Visa", fields: { number: "4242424242424242" } }))).toBe("cards_not_stored");
+    expect(await v.list()).toEqual([]);
+  });
+
+  it("keeps a card saved by an older version listable and deletable, but never reveals it", async () => {
+    const id = await plantLegacyCard(v, { number: "4242424242424242", cvc: "123" });
+    const [preview] = await v.list();
+    expect(preview).toMatchObject({ id, kind: "card", label: "Visa" });
+    expect(JSON.stringify(preview)).not.toMatch(/4242424242424242|"123"/);
+    expect(await reasonOf(v.getField(id, "number"))).toBe("cards_not_stored");
+    expect(await reasonOf(v.totp(id))).toBe("cards_not_stored");
+    expect(await reasonOf(v.update(id, { label: "Renamed" }))).toBe("cards_not_stored");
+    expect(await v.remove(id)).toBe(true);
+    expect(await v.list()).toEqual([]);
+  });
+
+  it("skips cards when importing a backup and says how many", async () => {
+    await plantLegacyCard(v, { number: "4242424242424242" });
+    await v.add(LOGIN);
+    const bundle = await v.exportEncrypted(PASS);
+    const other = open({ file: join(dir, "other.json") });
+    await other.init({ type: "passphrase", passphrase: PASS });
+    const res = await other.importEncrypted(bundle, PASS);
+    expect(res).toMatchObject({ added: 1, cards: 1 });
+    expect((await other.list()).map((p) => p.kind)).toEqual(["login"]);
   });
 
   it("filters by site (parent domains), kind and query", async () => {
@@ -458,7 +482,7 @@ describe("export and import", () => {
     const other = join(dir, "other", "vault.json");
     const b = createVault({ file: other, kdf: FAST_KDF, env: {}, keychain: false });
     await b.init({ type: "keyfile" });
-    expect(await b.importEncrypted(exported, "export passphrase 1")).toEqual({ added: 1, replaced: 0, skipped: 0 });
+    expect(await b.importEncrypted(exported, "export passphrase 1")).toEqual({ added: 1, replaced: 0, skipped: 0, cards: 0 });
     expect(await b.getField(p.id, "password")).toBe("s3cr3t-P@ssw0rd!");
     expect((await b.preview(p.id))?.createdAt).toBe(p.createdAt);
   });
@@ -469,9 +493,9 @@ describe("export and import", () => {
     const p = await a.add(LOGIN);
     const exported = await a.exportEncrypted("export passphrase 1");
     await a.update(p.id, { fields: { password: "changed-password-9" } });
-    expect(await a.importEncrypted(exported, "export passphrase 1")).toEqual({ added: 0, replaced: 0, skipped: 1 });
+    expect(await a.importEncrypted(exported, "export passphrase 1")).toEqual({ added: 0, replaced: 0, skipped: 1, cards: 0 });
     expect(await a.getField(p.id, "password")).toBe("changed-password-9");
-    expect(await a.importEncrypted(exported, "export passphrase 1", { overwrite: true })).toEqual({ added: 0, replaced: 1, skipped: 0 });
+    expect(await a.importEncrypted(exported, "export passphrase 1", { overwrite: true })).toEqual({ added: 0, replaced: 1, skipped: 0, cards: 0 });
     expect(await a.getField(p.id, "password")).toBe("s3cr3t-P@ssw0rd!");
   });
 

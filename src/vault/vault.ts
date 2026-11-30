@@ -68,6 +68,8 @@ export interface ImportResult {
   added: number;
   replaced: number;
   skipped: number;
+  /** Card records in the export, which are never imported. */
+  cards: number;
 }
 
 /** The file-backed vault plus the administrative operations the CLI needs. */
@@ -84,7 +86,6 @@ const MIN_PASSPHRASE = 8;
 const REQUIRED: Partial<Record<SecretKind, readonly string[]>> = {
   login: ["password", "totp"],
   totp: ["seed"],
-  card: ["number"],
   api_key: ["key"],
   note: ["text"],
 };
@@ -102,6 +103,7 @@ function assertPassphrase(passphrase: string): void {
 
 /** Validates and normalises user input. Throws InvalidInputError; messages never echo field values. */
 function normalizeInput(input: SecretInput): Omit<SecretRecord, "createdAt" | "updatedAt"> {
+  if ((input.kind as string) === "card") throw new VaultError("penny-cua does not store card numbers. Payments go through Link: run penny-cua payments setup.", "cards_not_stored", 400);
   if (!(input.kind in SECRET_FIELDS)) throw new InvalidInputError(`Unknown secret kind: ${String(input.kind)}`);
   const label = input.label.trim();
   if (!label || label.length > 200) throw new InvalidInputError("Label must be 1-200 characters");
@@ -123,6 +125,16 @@ function normalizeInput(input: SecretInput): Omit<SecretRecord, "createdAt" | "u
   const site = input.site?.trim() ? normalizeSite(input.site) : undefined;
   const tags = [...new Set((input.tags ?? []).map((t) => t.trim()).filter(Boolean))];
   return { kind: input.kind, label, ...(site ? { site } : {}), fields, tags };
+}
+
+/** Cards saved by an older version are kept only so they can be listed and deleted. */
+function refuseCard(id: string, rec: Pick<SecretRecord, "kind" | "label">): void {
+  if (rec.kind !== "card") return;
+  throw new VaultError(
+    `"${rec.label}" is a saved card. penny-cua no longer stores card numbers: payments go through Link (penny-cua payments setup). Delete saved cards with: penny-cua vault remove-cards`,
+    "cards_not_stored",
+    409,
+  );
 }
 
 export class FileVault implements VaultAdmin {
@@ -504,13 +516,14 @@ export class FileVault implements VaultAdmin {
       const sealed = draft.records.get(id);
       if (!sealed) throw new VaultError(`Secret ${id} not found`, "not_found", 404);
       const current = await this.readRecord(sealed, key);
+      refuseCard(id, current);
       const fields = { ...current.fields };
       for (const [name, value] of Object.entries(patch.fields ?? {})) {
         if (value === "") delete fields[name];
         else fields[name] = value;
       }
       const site = patch.site === undefined ? current.site : patch.site;
-      const base = normalizeInput({ kind: current.kind, label: patch.label ?? current.label, ...(site ? { site } : {}), fields, tags: patch.tags ?? current.tags });
+      const base = normalizeInput({ kind: current.kind as SecretKind, label: patch.label ?? current.label, ...(site ? { site } : {}), fields, tags: patch.tags ?? current.tags });
       const next: SecretRecord = { ...base, createdAt: current.createdAt, updatedAt: this.now().toISOString() };
       draft.records.set(id, await this.sealRecord(id, next, key));
       return next;
@@ -525,6 +538,7 @@ export class FileVault implements VaultAdmin {
 
   async getField(id: string, field: string): Promise<string> {
     const rec = await this.find(id);
+    refuseCard(id, rec);
     const value = rec.fields[field];
     if (value === undefined) throw new VaultError(`Secret "${rec.label}" has no field "${field}"`, "not_found", 404);
     return value;
@@ -532,6 +546,7 @@ export class FileVault implements VaultAdmin {
 
   async totp(id: string, field?: string): Promise<{ code: string; expiresInSec: number }> {
     const rec = await this.find(id);
+    refuseCard(id, rec);
     const name = field ?? (rec.kind === "totp" ? "seed" : "totp");
     const value = rec.fields[name];
     if (value === undefined) throw new VaultError(`Secret "${rec.label}" has no TOTP seed (field "${name}")`, "not_found", 404);
@@ -579,15 +594,19 @@ export class FileVault implements VaultAdmin {
     if (!plain) throw new VaultError("Wrong export passphrase, or the export file was modified", "bad_credentials", 401);
     const payload = exportPayloadSchema.parse(JSON.parse(Buffer.from(plain).toString("utf8")));
     await wipe(plain);
-    const result: ImportResult = { added: 0, replaced: 0, skipped: 0 };
+    const result: ImportResult = { added: 0, replaced: 0, skipped: 0, cards: 0 };
     await this.mutate(async (draft, key) => {
       for (const { id, ...rec } of payload.secrets) {
+        if (rec.kind === "card") {
+          result.cards += 1;
+          continue;
+        }
         const exists = draft.records.has(id);
         if (exists && !opts.overwrite) {
           result.skipped += 1;
           continue;
         }
-        const checked = normalizeInput(rec);
+        const checked = normalizeInput({ ...rec, kind: rec.kind as SecretKind });
         draft.records.set(id, await this.sealRecord(id, { ...checked, createdAt: rec.createdAt, updatedAt: rec.updatedAt }, key));
         result[exists ? "replaced" : "added"] += 1;
       }

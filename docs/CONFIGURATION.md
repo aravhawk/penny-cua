@@ -35,6 +35,10 @@ Values that hold credentials accept a literal, `{"env": "NAME"}`, or `{"vault": 
 | `captcha.builtinAttempts` | 2 | Tries by the agent itself before escalating. |
 | `captcha.hitlFallback` | true | Ask a human when everything else failed. |
 | `captcha.maxSpendUsd` | none | Solver spend cap per task. |
+| `payments.linkCli` | own install, else `link-cli` on PATH | Path of the `link-cli` binary. |
+| `payments.test` | false | Link issues test cards and nothing is charged. |
+| `payments.approvalTimeoutSec` | 1800 | How long a person has to approve a payment in Link (30-1800). |
+| `payments.reportOutcomes` | false | Tell Link whether a payment worked or was blocked (domain and outcome only). |
 | `email.imap`, `email.gmail` | | Mailbox used to read verification codes and links. |
 | `schedule.offPeak` | `hint` | See [AGENTS.md](AGENTS.md#off-peak-scheduling). |
 | `schedule.cron` | [] | Recurring tasks: `{name, cron, timezone, task: {prompt, ...}, enabled}`. Run while `serve` runs. |

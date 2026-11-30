@@ -61,7 +61,7 @@ async function askOnTty(q: Question): Promise<string> {
   const rl = createInterface({ input: process.stdin, output: process.stderr });
   try {
     const hint = q.options?.length ? ` [${q.options.join(" / ")}]` : q.kind === "approval" || q.kind === "payment" ? " [approved / denied]" : "";
-    const label = q.payment ? `${q.prompt}\n  Total: ${q.payment.amount} ${q.payment.currency}${q.payment.merchant ? ` at ${q.payment.merchant}` : ""}` : q.prompt;
+    const label = q.payment ? `${q.prompt}\n  Total: ${q.payment.amount} ${q.payment.currency}${q.payment.merchant ? ` at ${q.payment.merchant}` : ""}${q.payment.approvalUrl ? `\n  Approve in Link: ${q.payment.approvalUrl}` : ""}` : q.prompt;
     return (await rl.question(`\n? ${label}${hint}\n> `)).trim();
   } finally {
     rl.close();

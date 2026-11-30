@@ -118,11 +118,13 @@ describe("TelegramNotifier", () => {
   it("maps approval and payment buttons to protocol values and shows payment details", async () => {
     const { tg, notifier } = await setup();
     await notifier.notifyQuestion(task, question({ id: "q2", kind: "approval", options: undefined, prompt: "Tap yes on your phone" }));
-    await notifier.notifyQuestion(task, question({ id: "q3", kind: "payment", options: undefined, prompt: "Approve purchase", payment: { amount: "19.99", currency: "USD", merchant: "shop.example.com" } }));
+    await notifier.notifyQuestion(task, question({ id: "q3", kind: "payment", options: undefined, prompt: "Approve purchase", payment: { amount: "19.99", currency: "USD", merchant: "shop.example.com", approvalUrl: "https://link.com/approve/lsrq_1" } }));
     const [approval, payment] = tg.of("sendMessage").map((s) => s.body as { text: string; reply_markup: { inline_keyboard: Array<Array<{ text: string }>> } });
     expect(approval?.reply_markup.inline_keyboard.flat().map((b) => b.text)).toEqual(["Done", "Can't do it"]);
     expect(payment?.reply_markup.inline_keyboard.flat().map((b) => b.text)).toEqual(["Approve", "Deny"]);
     expect(payment?.text).toContain("19.99 USD at shop.example.com");
+    expect(payment?.text).toContain("Approve in Link: https://link.com/approve/lsrq_1");
+    expect(payment?.text).toContain("approved in the Link app, not here");
     await notifier.stop();
   });
 

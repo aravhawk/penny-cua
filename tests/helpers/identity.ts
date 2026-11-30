@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { configSchema, type ConfigInput } from "../../src/config/schema.js";
 import type { Answer, BrowserDriver, NewQuestion, RunnerContext, ToolDefinition, ToolResult } from "../../src/types.js";
+import { QuestionCancelledError } from "../../src/engine/hitl.js";
 import { SecretRedactor } from "../../src/util/redact.js";
 import { createVault, type FileVault } from "../../src/vault/vault.js";
 
@@ -83,6 +84,11 @@ export interface TestContext {
   logs: string[];
   asks: NewQuestion[];
   answers: Answer[];
+  /** Questions asked with an abort signal stay open until reply() or the tool withdraws them. */
+  held(): NewQuestion[];
+  /** Questions the code under test withdrew. */
+  withdrawn: NewQuestion[];
+  reply(value: string): void;
   tool(name: string): ToolDefinition;
   run(name: string, args: Record<string, unknown>): Promise<ToolResult>;
   /** Every string the agent, the logs or a human could have seen so far. */
@@ -100,14 +106,32 @@ export async function makeTestContext(config: ConfigInput = {}, tools?: (ctx: Ru
   const asks: NewQuestion[] = [];
   const answers: Answer[] = [];
   const results: string[] = [];
+  const open: Array<{ question: NewQuestion; resolve(answer: Answer): void }> = [];
+  const withdrawn: NewQuestion[] = [];
   const ctx: RunnerContext = {
     taskId: "task_test",
     config: configSchema.parse(config),
     vault,
     browser: driver,
     redactor,
-    ask: async (q: NewQuestion) => {
+    ask: async (q: NewQuestion, opts?: { signal?: AbortSignal }) => {
       asks.push(q);
+      if (opts?.signal) {
+        const signal = opts.signal;
+        return new Promise<Answer>((resolve, reject) => {
+          const entry = { question: q, resolve };
+          open.push(entry);
+          signal.addEventListener(
+            "abort",
+            () => {
+              open.splice(open.indexOf(entry), 1);
+              withdrawn.push(q);
+              reject(new QuestionCancelledError("question withdrawn"));
+            },
+            { once: true },
+          );
+        });
+      }
       const answer = answers.shift();
       if (!answer) throw new Error("no answer queued");
       return answer;
@@ -134,6 +158,13 @@ export async function makeTestContext(config: ConfigInput = {}, tools?: (ctx: Ru
     logs,
     asks,
     answers,
+    held: () => open.map((o) => o.question),
+    withdrawn,
+    reply(value) {
+      const entry = open.shift();
+      if (!entry) throw new Error("no open question");
+      entry.resolve({ value });
+    },
     tool,
     async run(name, args) {
       const result = await tool(name).handler(args);

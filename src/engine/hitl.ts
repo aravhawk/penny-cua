@@ -88,9 +88,10 @@ export class HitlBroker {
     return this.pending.get(taskId)?.question;
   }
 
-  ask(taskId: string, input: NewQuestion): Promise<Answer> {
+  /** An aborted signal withdraws the question: it rejects with QuestionCancelledError and the task resumes. */
+  ask(taskId: string, input: NewQuestion, opts: { signal?: AbortSignal } = {}): Promise<Answer> {
     const prev = this.chains.get(taskId) ?? Promise.resolve();
-    const run = prev.catch(() => undefined).then(() => this.askNow(taskId, input));
+    const run = prev.catch(() => undefined).then(() => this.askNow(taskId, input, opts.signal));
     this.chains.set(taskId, run.catch(() => undefined));
     return run;
   }
@@ -115,7 +116,8 @@ export class HitlBroker {
     pending.reject(new QuestionCancelledError(reason));
   }
 
-  private async askNow(taskId: string, input: NewQuestion): Promise<Answer> {
+  private async askNow(taskId: string, input: NewQuestion, signal?: AbortSignal): Promise<Answer> {
+    if (signal?.aborted) throw new QuestionCancelledError("question withdrawn");
     const task = this.host.getTask(taskId);
     if (!task) throw new NotFoundError(`task ${taskId}`);
     if (task.status !== "running") throw new ConflictError(`task is ${task.status}, cannot ask a question`);
@@ -146,6 +148,17 @@ export class HitlBroker {
         reject(new QuestionTimeoutError(timeoutSec));
       }, timeoutSec * 1000);
       timer.unref();
+      signal?.addEventListener(
+        "abort",
+        () => {
+          const open = this.pending.get(taskId);
+          if (!open || open.question.id !== question.id) return;
+          this.settle(taskId, open);
+          this.resume(taskId, open);
+          reject(new QuestionCancelledError("question withdrawn"));
+        },
+        { once: true },
+      );
       this.pending.set(taskId, { question, resolve, reject, timer, startedAt: this.now() });
       const updated = this.host.update(taskId, (t) => {
         t.status = "waiting_input";
