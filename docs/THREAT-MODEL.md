@@ -34,7 +34,7 @@ What penny-cua protects, from whom, and what it does not. Report vulnerabilities
 * The Link login lets penny-cua create payment requests that you still have to approve. Anyone with your OS account could also create them, but not approve them. `penny-cua payments logout` and revoking the connection in the Link app end it.
 * The page-total check is a heuristic unless the agent passes `total_selector`.
 * Link and `link-cli` are Stripe's. penny-cua trusts their output and pins the version it installs. This project is not affiliated with Stripe.
-* Screenshots are images and cannot be redacted. A page that renders a secret (a "show password" toggle) leaks it to a vision-capable model.
+* Screenshots are images and cannot be redacted. A page that renders a secret (a "show password" toggle) leaks it to a vision-capable model. Password inputs and vault-filled fields are blurred before every screenshot penny-cua takes.
 * A prompt-injected cheap model can still misnavigate. That is why purchases and sends need approval.
 * A permission policy is not a sandbox. A general coding agent runs as your OS user; with `allow-all` it can read everything you can. Run penny-cua as a dedicated user or in a container for production.
 * An attacker with your OS account can read the profile directory and, with a keychain-held key, ask the keychain for the vault key.

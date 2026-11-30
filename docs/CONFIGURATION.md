@@ -18,6 +18,10 @@ Values that hold credentials accept a literal, `{"env": "NAME"}`, or `{"vault": 
 | `browser.headless` | `auto` | `auto` opens a window only when this user has a live Wayland or X11 session (macOS: a GUI login) and otherwise runs headless. `true` always runs headless. `false` asks for a window and still falls back to headless when none exists. The mode picked is logged on every task. `--headless`, `--headed` and `PENNY_CUA_HEADLESS=1\|0\|auto` override it. |
 | `browser.tools` | `lean` | `lean` offers the 17 browser tools tasks use; `full` offers agent-browser's whole core set at about seven times the token cost. |
 | `browser.maxOutputChars` | 12000 | Longest text a browser tool returns to the agent (0 = no cap). |
+| `vision.enabled`, `vision.lowPx`, `vision.maxCalls` | true, 512, 6 | Put an annotated screenshot in front of the agent's own model on rule triggers: small first, full size on a second look at the same page. See [AGENTS.md](AGENTS.md#model-policy). |
+| `vision.model`, `vision.agent`, `vision.timeoutSec` | unset, `command-code`, 60 | Optional: ask this model in its own session instead (for example `z-ai/glm-5.3-flash`). A large model is refused. |
+| `escalation.enabled`, `escalation.effort`, `escalation.steps`, `escalation.maxPerTask`, `escalation.agent` | true, `max`, 8, 2, `command-code` | When the agent is stuck, retry on its own model at this reasoning effort with a screenshot and the failure reason, then restore the effort. |
+| `escalation.model` | unset | Optional: also switch to this model for the retry. A large model is refused. |
 | `browser.executablePath` | auto | Chromium or Chrome binary. Found on `PATH` otherwise. |
 | `browser.stealth` | true | No automation flag, a normal desktop user agent. |
 | `browser.humanize` | true | Clicks use a human-like pointer path. |

@@ -81,6 +81,12 @@ export interface Usage {
   turns: number;
   /** Tool calls plus the extra actions run inside batch calls, so actions / turns shows how much each turn gets done. */
   actions: number;
+  /** Tool calls made under each model, so an escalation shows up as a second model. */
+  models: Record<string, number>;
+  /** Vision helper calls. */
+  visionCalls: number;
+  /** Times a second model took over because the agent was stuck. */
+  escalations: number;
 }
 
 export const EMPTY_USAGE: Usage = {
@@ -94,6 +100,9 @@ export const EMPTY_USAGE: Usage = {
   toolCalls: 0,
   turns: 0,
   actions: 0,
+  models: {},
+  visionCalls: 0,
+  escalations: 0,
 };
 
 export type QuestionKind =
@@ -301,7 +310,8 @@ export interface BrowserDriver {
   click(selector: string): Promise<void>;
   /** Accessibility snapshot text with @refs. */
   snapshot(opts?: { interactiveOnly?: boolean }): Promise<string>;
-  screenshot(): Promise<Buffer>;
+  /** PNG of the page with secret fields blurred; `annotate` numbers interactive elements (label N is ref @eN). */
+  screenshot(opts?: { annotate?: boolean }): Promise<Buffer>;
   url(): Promise<string>;
   title(): Promise<string>;
   /** Evaluate JS in the page; returns JSON-serializable value. */

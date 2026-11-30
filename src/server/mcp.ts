@@ -85,7 +85,7 @@ function taskView(task: Task, opts: { includePrompt?: boolean } = {}): Record<st
     ...(task.result ? { result: task.result } : {}),
     ...(task.error ? { error: task.error } : {}),
     ...(task.lastActivity ? { last_activity: task.lastActivity } : {}),
-    usage: { steps: task.usage.steps, turns: task.usage.turns, actions: task.usage.actions, cost_usd: task.usage.costUsd, cost_source: task.usage.costSource, total_tokens: task.usage.totalTokens },
+    usage: { steps: task.usage.steps, turns: task.usage.turns, actions: task.usage.actions, models: task.usage.models, vision_calls: task.usage.visionCalls, escalations: task.usage.escalations, cost_usd: task.usage.costUsd, cost_source: task.usage.costSource, total_tokens: task.usage.totalTokens },
     agent: task.agent,
     created_at: task.createdAt,
     ...(task.startedAt ? { started_at: task.startedAt } : {}),

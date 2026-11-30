@@ -8,6 +8,7 @@ import {
   type AgentCapabilities,
   type AuthMethod,
   type ClientConnection,
+  type ContentBlock,
   type InitializeResponse,
   type McpServer,
   type PromptResponse,
@@ -88,6 +89,9 @@ function flattenSelectValues(option: SessionConfigOption): string[] {
 export class AcpConnection {
   private sessionIdValue: string | undefined;
   private suppressUpdates = false;
+  /** The model this connection last selected in the current session; the options a session starts with go stale once it switches. */
+  private selected: { session: string; model: string } | undefined;
+  private effortNow: { session: string; value: string } | undefined;
   private exitInfo: { code: number | null; signal: NodeJS.Signals | null } | undefined;
   private closing = false;
   private readonly exitedPromise: Promise<void>;
@@ -241,22 +245,50 @@ export class AcpConnection {
     const option = configOptions.find((o) => o.category === "model" || o.id === "model");
     try {
       if (option) {
-        if (option.type === "select" && option.currentValue === model) return;
+        const current = this.selected?.session === sessionId ? this.selected.model : option.type === "select" ? option.currentValue : undefined;
+        if (current === model) return;
         const values = flattenSelectValues(option);
         const value = values.find((v) => v === model) ?? values.find((v) => v.toLowerCase() === model.toLowerCase()) ?? model;
-        await this.conn.agent.request(methods.agent.session.setConfigOption, { sessionId, configId: option.id, value });
+        const res = await this.conn.agent.request(methods.agent.session.setConfigOption, { sessionId, configId: option.id, value });
+        const now = res.configOptions?.find((o) => o.id === option.id);
+        if (now?.type === "select" && now.currentValue !== value) throw new Error(`the agent kept using ${String(now.currentValue)}`);
+        this.selected = { session: sessionId, model };
         return;
       }
+      if (this.selected?.session === sessionId && this.selected.model === model) return;
       await this.conn.agent.request("session/set_model", { sessionId, modelId: model });
+      this.selected = { session: sessionId, model };
     } catch (err) {
-      logger.warn("could not select model, using the agent default", { model, error: errorMessage(err) });
+      logger.warn("could not select model", { model, error: errorMessage(err) });
+      throw new AgentProcessError(`could not select model "${model}" on agent "${agent.name}": ${errorMessage(err)}. A pinned model is never replaced by the agent's default; set agents.${agent.name}.model to one the agent offers (command-code: cmd --list-models).`);
     }
   }
 
-  async prompt(text: string): Promise<PromptOutcome> {
+  /**
+   * Set the session's reasoning effort (the agent's "effort" config option). Returns the effort it replaced,
+   * or undefined when the agent has no such option, does not offer the value, or already runs at it.
+   */
+  async applyEffort(effort: string, configOptions: SessionConfigOption[]): Promise<string | undefined> {
+    const sessionId = this.requireSession();
+    const option = configOptions.find((o) => o.id === "effort" || o.category === "thought_level");
+    if (!option || option.type !== "select") return undefined;
+    const current = this.effortNow?.session === sessionId ? this.effortNow.value : option.currentValue;
+    if (current === effort || !flattenSelectValues(option).includes(effort)) return undefined;
+    try {
+      await this.conn.agent.request(methods.agent.session.setConfigOption, { sessionId, configId: option.id, value: effort });
+    } catch (err) {
+      this.opts.logger.warn("could not set reasoning effort", { effort, error: errorMessage(err) });
+      return undefined;
+    }
+    this.effortNow = { session: sessionId, value: effort };
+    return current;
+  }
+
+  async prompt(text: string, images: readonly Buffer[] = []): Promise<PromptOutcome> {
     const sessionId = this.requireSession();
     try {
-      const response = await this.conn.agent.request(methods.agent.session.prompt, { sessionId, prompt: [{ type: "text", text }] });
+      const blocks: ContentBlock[] = [...images.map((png): ContentBlock => ({ type: "image", data: png.toString("base64"), mimeType: "image/png" })), { type: "text", text }];
+      const response = await this.conn.agent.request(methods.agent.session.prompt, { sessionId, prompt: blocks });
       return { stopReason: response.stopReason, response };
     } catch (err) {
       if (this.closing) throw err;

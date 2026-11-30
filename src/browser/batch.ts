@@ -14,6 +14,21 @@ export type UpstreamCall = (name: string, args: Record<string, unknown>) => Prom
 /** The last snapshot the agent saw, so a batch can answer with only what changed. */
 export interface SnapshotMemory {
   last?: string;
+  /** Page the last snapshot came from; refs of another page are never described as unchanged. */
+  url?: string;
+}
+
+export interface BatchHooks {
+  /** Called before each click; a returned text stops the batch there instead of clicking. */
+  beforeClick?: (ref: string) => Promise<string | undefined>;
+}
+
+export async function pageUrl(call: UpstreamCall): Promise<string> {
+  try {
+    return resultText(await call("agent_browser_get_url", {}));
+  } catch {
+    return "";
+  }
 }
 
 export interface BatchOutcome {
@@ -99,9 +114,10 @@ export function describeChange(previous: string | undefined, next: string): stri
   const lines = next.split("\n");
   const now = new Set(lines);
   const changed = lines.filter((line) => !before.has(line));
-  if (changed.length === 0) return "No visible change since your last snapshot.";
+  const removed = [...before].filter((line) => !now.has(line));
+  if (changed.length === 0) return removed.length === 0 ? "No visible change since your last snapshot." : `Removed since your last snapshot (${removed.length} lines; every other ref is unchanged):\n${removed.slice(0, 8).join("\n")}`;
   if (changed.length * 2 > lines.length) return next;
-  const gone = [...before].filter((line) => !now.has(line)).length;
+  const gone = removed.length;
   return `Changed since your last snapshot (${changed.length} of ${lines.length} lines; every other ref is unchanged):\n${changed.join("\n")}${gone > 0 ? `\n(${gone} earlier lines are gone)` : ""}`;
 }
 
@@ -110,8 +126,10 @@ async function finish(call: UpstreamCall, memory: SnapshotMemory, head: string, 
   try {
     await attempt(call, "agent_browser_wait_for_load", { state: "domcontentloaded", waitTimeoutMs: SETTLE_MS, timeoutMs: SETTLE_MS + 3_000 });
     const next = await snapshot(call);
-    body = describeChange(memory.last, next);
+    const url = await pageUrl(call);
+    body = describeChange(url === memory.url ? memory.last : undefined, next);
     memory.last = next;
+    memory.url = url;
   } catch (err) {
     body = `(no snapshot: ${err instanceof Error ? err.message : String(err)})`;
   }
@@ -158,12 +176,13 @@ function toUpstream(action: Action): [string, Record<string, unknown>] {
 const label = (action: Action): string => `${action.do}${action.ref ? ` ${action.ref}` : ""}`;
 
 /** Run actions in order, stop at the first failure, and answer with one snapshot of what changed. */
-export async function runBatch(args: Record<string, unknown>, call: UpstreamCall, memory: SnapshotMemory): Promise<BatchOutcome> {
+export async function runBatch(args: Record<string, unknown>, call: UpstreamCall, memory: SnapshotMemory, hooks: BatchHooks = {}): Promise<BatchOutcome> {
   const actions = parseActions(args["actions"]);
   if (typeof actions === "string") return { result: text(`Nothing ran: ${actions}.`, true), ran: 0 };
   for (const [i, action] of actions.entries()) {
     const [name, upstream] = toUpstream(action);
-    const problem = await attempt(call, name, upstream);
+    const refusal = action.do === "click" && action.ref ? await hooks.beforeClick?.(action.ref) : undefined;
+    const problem = refusal ?? (await attempt(call, name, upstream));
     if (problem) return finish(call, memory, `Failed at step ${i + 1} of ${actions.length} (${label(action)}): ${problem}\nSteps 1-${i} ran.`, true, i);
   }
   return finish(call, memory, `Ran ${actions.length} actions.`, false, actions.length);
@@ -203,7 +222,7 @@ function resolve(key: string, fields: Field[]): { field: Field } | { problem: st
 const truthy = (value: unknown): boolean => value === true || (typeof value === "string" && ["true", "yes", "on", "1", "checked"].includes(value.trim().toLowerCase()));
 
 /** Fill several fields (by @ref or label) in one call, optionally click a submit ref, and answer with one snapshot of what changed. */
-export async function runFillForm(args: Record<string, unknown>, call: UpstreamCall, memory: SnapshotMemory): Promise<BatchOutcome> {
+export async function runFillForm(args: Record<string, unknown>, call: UpstreamCall, memory: SnapshotMemory, hooks: BatchHooks = {}): Promise<BatchOutcome> {
   const raw = args["fields"];
   const entries = typeof raw === "object" && raw !== null && !Array.isArray(raw) ? Object.entries(raw) : [];
   if (entries.length === 0) return { result: text("Nothing ran: fields must map an @ref or a label to a value.", true), ran: 0 };
@@ -234,7 +253,7 @@ export async function runFillForm(args: Record<string, unknown>, call: UpstreamC
     if (problem) return finish(call, memory, `Failed at field ${i + 1} of ${plan.length} (${field.name || field.ref}): ${problem}\nFields 1-${i} were filled.`, true, i);
   }
   if (submit) {
-    const problem = await attempt(call, "agent_browser_click", { selector: submit });
+    const problem = (await hooks.beforeClick?.(submit)) ?? (await attempt(call, "agent_browser_click", { selector: submit }));
     if (problem) return finish(call, memory, `Filled ${plan.length} fields, but clicking ${submit} failed: ${problem}`, true, plan.length);
   }
   return finish(call, memory, `Filled ${plan.length} fields${submit ? ` and clicked ${submit}` : ""}.`, false, plan.length + (submit ? 1 : 0));
