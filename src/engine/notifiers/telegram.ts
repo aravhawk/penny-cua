@@ -5,7 +5,10 @@ import { errorMessage } from "../../util/errors.js";
 import { sleep as defaultSleep } from "../../util/time.js";
 import { buttonsFor, doneLines, instructionFor, parseTextAnswer, questionLines } from "./format.js";
 import type { NotifierDeps } from "./index.js";
-import { escapeHtml } from "../../util/text.js";
+import { escapeHtml, truncate } from "../../util/text.js";
+
+/** Telegram allows 4096 characters per message, counted after HTML entities are parsed. */
+const MESSAGE_LIMIT = 4000;
 
 type TelegramConfig = NonNullable<Config["notifiers"]["telegram"]>;
 type OnAnswer = (taskId: string, questionId: string, answer: Answer) => Promise<void>;
@@ -56,7 +59,7 @@ export class TelegramNotifier implements Notifier {
     try {
       this.prune();
       const buttons = buttonsFor(question);
-      const text = [...questionLines(task, question).map(escapeHtml), "", escapeHtml(instructionFor(question.kind, question.options))].join("\n");
+      const text = escapeHtml(truncate([...questionLines(task, question), "", instructionFor(question.kind, question.options)].join("\n"), MESSAGE_LIMIT));
       const keyboard = buttons?.map((b) => {
         const key = randomBytes(6).toString("base64url");
         this.callbacks.set(key, { taskId: task.id, questionId: question.id, value: b.value, expiresAt: Date.parse(question.expiresAt) });
@@ -78,7 +81,7 @@ export class TelegramNotifier implements Notifier {
 
   async notifyDone(task: Task): Promise<void> {
     try {
-      await this.api("sendMessage", { chat_id: this.cfg.chatId, text: doneLines(task).map(escapeHtml).join("\n"), parse_mode: "HTML", link_preview_options: { is_disabled: true } });
+      await this.api("sendMessage", { chat_id: this.cfg.chatId, text: escapeHtml(truncate(doneLines(task).join("\n"), MESSAGE_LIMIT)), parse_mode: "HTML", link_preview_options: { is_disabled: true } });
     } catch (err) {
       this.deps.logger.warn("telegram notifyDone failed", { error: errorMessage(err) });
     }

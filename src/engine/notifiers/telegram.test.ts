@@ -105,6 +105,16 @@ describe("TelegramNotifier", () => {
     await notifier.stop();
   });
 
+  it("keeps a long question within Telegram's message limit", async () => {
+    const { tg, notifier } = await setup();
+    await notifier.notifyQuestion(task, question({ kind: "text", options: undefined, prompt: `<${"x".repeat(6000)}>` }));
+    const msg = tg.of("sendMessage")[0]?.body as { text: string };
+    expect(msg.text.replace(/&[a-z#0-9]+;/g, "_").length).toBeLessThanOrEqual(4096);
+    expect(msg.text.startsWith("penny-cua needs input")).toBe(true);
+    expect(msg.text).toContain("&lt;xxx");
+    await notifier.stop();
+  });
+
   it("maps approval and payment buttons to protocol values and shows payment details", async () => {
     const { tg, notifier } = await setup();
     await notifier.notifyQuestion(task, question({ id: "q2", kind: "approval", options: undefined, prompt: "Tap yes on your phone" }));

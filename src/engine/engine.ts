@@ -113,7 +113,10 @@ class TaskEngine implements PennyEngine {
       return undefined;
     });
     await this.rpc.start();
-    for (const task of this.store.loadAll()) this.entries.set(task.id, { task });
+    for (const task of this.store.loadAll()) {
+      if (task.spec.callbackSecret) this.deps.redactor.add(task.spec.callbackSecret);
+      this.entries.set(task.id, { task });
+    }
     this.recover();
     for (const notifier of this.deps.notifiers ?? []) {
       await notifier

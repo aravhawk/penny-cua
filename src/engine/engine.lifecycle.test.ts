@@ -111,6 +111,26 @@ describe("one engine per state directory", () => {
   });
 });
 
+describe("callback secrets across a restart", () => {
+  it("signs the webhook of a task queued before the restart with its real secret", async () => {
+    const hooks: Array<{ event: string; secret?: string }> = [];
+    const h = harness({
+      script: { turns: [[{ call: "penny.report_progress", args: { message: "secret is cb-secret-value" } }, { call: "penny.finish_task", args: { outcome: "success", summary: "ok" } }]] },
+      deps: { webhook: { send: async (t, event) => void hooks.push({ event, secret: t.spec.callbackSecret }) } },
+    });
+    const redactor = new SecretRedactor();
+    redactor.add("cb-secret-value");
+    new TaskStore(join(h.home, "tasks"), redactor).save({ id: "task_cb", spec: { prompt: "x", callbackUrl: "https://example.com/hook", callbackSecret: "cb-secret-value" }, status: "queued", agent: "mock", createdAt: new Date().toISOString(), usage: { ...EMPTY_USAGE } });
+    await h.engine.start();
+    const done = await h.engine.waitTask("task_cb", { timeoutMs: 60_000 });
+    expect(done.status).toBe("succeeded");
+    expect(done.spec.callbackSecret).toBeUndefined();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(hooks).toEqual([{ event: "task.finished", secret: "cb-secret-value" }]);
+    expect(readFileSync(join(h.home, "tasks", "task_cb", "events.jsonl"), "utf8")).not.toContain("cb-secret-value");
+  });
+});
+
 describe("scheduling", () => {
   const peak = new Date("2026-03-02T02:00:00Z");
   const schedule = (mode: "off" | "hint" | "defer", maxDelaySec = 6 * 3600) => ({ schedule: { offPeak: { mode, maxDelaySec } } });

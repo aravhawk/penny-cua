@@ -158,6 +158,11 @@ describe("assertCallbackUrlAllowed", () => {
 describe("isNonPublicAddress", () => {
   it("classifies addresses", () => {
     for (const ip of ["127.0.0.1", "10.0.0.1", "192.168.0.1", "172.31.255.255", "169.254.1.1", "198.18.0.1", "255.255.255.255", "::", "::1", "fc00::1", "fe80::1", "ff02::1", "::ffff:127.0.0.1", "not-an-ip"]) expect(isNonPublicAddress(ip), ip).toBe(true);
-    for (const ip of ["8.8.8.8", "93.184.216.34", "172.32.0.1", "2606:4700:4700::1111", "::ffff:8.8.8.8"]) expect(isNonPublicAddress(ip), ip).toBe(false);
+    for (const ip of ["8.8.8.8", "93.184.216.34", "172.32.0.1", "2606:4700:4700::1111", "::ffff:8.8.8.8", "2002:808:808::1"]) expect(isNonPublicAddress(ip), ip).toBe(false);
+  });
+
+  it("treats IPv4-compatible, 6to4-wrapped and documentation IPv6 addresses as non-public", async () => {
+    for (const ip of ["::7f00:1", "::a00:1", "2002:7f00:1::", "2002:a00:1::1", "2001:db8::1"]) expect(isNonPublicAddress(ip), ip).toBe(true);
+    await expect(assertCallbackUrlAllowed("https://[::127.0.0.1]/hook", { allowedHosts: [] })).rejects.toThrow(/non-public/);
   });
 });
