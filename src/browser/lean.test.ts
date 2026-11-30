@@ -16,7 +16,7 @@ const upstream: Tool[] = [
 describe("leanTools", () => {
   it("keeps only listed tools, terse descriptions and the parameters the agent may use", () => {
     const { tools } = leanTools(upstream);
-    expect(tools.map((t) => t.name)).toEqual(["agent_browser_open", "agent_browser_click"]);
+    expect(tools.map((t) => t.name)).toEqual(["agent_browser_open", "agent_browser_click", "agent_browser_batch", "agent_browser_fill_form"]);
     expect(tools[0]?.description).not.toContain("upstream");
     expect(Object.keys(tools[0]?.inputSchema.properties ?? {})).toEqual(["url"]);
     expect(tools[1]?.inputSchema.required).toEqual(["selector"]);

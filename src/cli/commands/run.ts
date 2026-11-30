@@ -54,7 +54,8 @@ function line(event: TaskEvent): string | undefined {
 function formatUsage(task: Task): string {
   const u = task.usage;
   const cost = u.costSource === "unknown" ? "cost unknown" : `$${u.costUsd.toFixed(4)}${u.costSource === "estimated" ? " (estimated)" : ""}`;
-  return `${u.totalTokens.toLocaleString()} tokens, ${u.steps} steps, ${cost}`;
+  const turns = u.turns ? `, ${u.turns} turns, ${(u.actions / u.turns).toFixed(1)} actions/turn` : "";
+  return `${u.totalTokens.toLocaleString()} tokens, ${u.steps} steps${turns}, ${cost}`;
 }
 
 async function askOnTty(q: Question): Promise<string> {

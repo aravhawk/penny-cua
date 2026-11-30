@@ -21,6 +21,7 @@ interface Registration {
   taskId: string;
   tools: Map<string, ToolDefinition>;
   redactor: Redactor;
+  onActions?: (extra: number) => void;
 }
 
 /** Validation keywords the agent does not need to see; the daemon enforces them with zod on every call. */
@@ -54,7 +55,7 @@ function errorResult(text: string): ToolResult {
  * task has its own random token (stored hashed), rejects requests carrying an Origin header or a
  * non-loopback Host (DNS rebinding), and redacts every tool result before it leaves the process.
  *
- * Routes: `GET /tools`, `POST /call {name, arguments}`, `POST /redact {text}`.
+ * Routes: `GET /tools`, `POST /call {name, arguments}`, `POST /redact {text}`, `POST /actions {extra}`.
  */
 export class ToolsRpcServer {
   private server: Server | undefined;
@@ -96,6 +97,12 @@ export class ToolsRpcServer {
     this.byHash.set(hash, { taskId, tools: new Map(), redactor });
     this.byTask.set(taskId, hash);
     return token;
+  }
+
+  /** Called with the number of extra actions a browser batch call ran, so usage can show actions per turn. */
+  setActionListener(taskId: string, listener: (extra: number) => void): void {
+    const reg = this.registration(taskId);
+    if (reg) reg.onActions = listener;
   }
 
   setTools(taskId: string, tools: ToolDefinition[]): void {
@@ -147,6 +154,13 @@ export class ToolsRpcServer {
       const body = await readJsonObject(req, MAX_BODY_BYTES);
       if (typeof body.text !== "string") return send(res, 400, { error: "text must be a string" });
       return send(res, 200, { text: reg.redactor.redact(body.text) });
+    }
+
+    if (route === "POST /actions") {
+      const body = await readJsonObject(req, MAX_BODY_BYTES);
+      if (typeof body.extra !== "number" || !Number.isFinite(body.extra)) return send(res, 400, { error: "extra must be a number" });
+      reg.onActions?.(Math.min(Math.max(0, Math.trunc(body.extra)), 1000));
+      return send(res, 200, { ok: true });
     }
 
     if (route === "POST /call") {

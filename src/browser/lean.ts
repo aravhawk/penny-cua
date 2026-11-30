@@ -1,4 +1,5 @@
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
+import { BATCH_TOOLS } from "./batch.js";
 
 interface LeanTool {
   description: string;
@@ -108,5 +109,5 @@ export function leanTools(upstream: readonly Tool[]): LeanSurface {
     const required = (tool.inputSchema.required ?? []).filter((p) => p in properties);
     tools.push({ name, description: lean.description, inputSchema: { type: "object", properties, ...(required.length ? { required } : {}) } });
   }
-  return { tools, instructions: INSTRUCTIONS };
+  return { tools: [...tools, ...BATCH_TOOLS], instructions: INSTRUCTIONS };
 }

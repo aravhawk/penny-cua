@@ -1,6 +1,6 @@
 import type { Command } from "commander";
 import { resolveAgentBrowser } from "../../browser/binary.js";
-import { rpcRedactor, runBrowserProxy } from "../../browser/proxy.js";
+import { rpcActions, rpcRedactor, runBrowserProxy } from "../../browser/proxy.js";
 
 /** Hidden command: the stdio MCP server handed to ACP agents as "browser". */
 export function register(program: Command): void {
@@ -23,6 +23,7 @@ export function register(program: Command): void {
         lean: process.env["PENNY_BROWSER_TOOLS"] !== "full",
         maxOutputChars: Number(process.env["PENNY_BROWSER_MAX_CHARS"] ?? 0),
         redact: rpcRedactor(endpoint, token),
+        onActions: rpcActions(endpoint, token),
       });
     });
 }

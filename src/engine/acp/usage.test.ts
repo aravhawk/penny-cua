@@ -56,6 +56,20 @@ describe("UsageMeter", () => {
     expect(m.usage).toMatchObject({ steps: 2, toolCalls: 2, costUsd: 0, costSource: "unknown" });
   });
 
+  it("counts a turn for each call that starts while none is running, and actions beyond the call itself", () => {
+    const m = new UsageMeter();
+    m.toolCall("a");
+    m.toolCall("b");
+    m.toolDone("a");
+    m.toolDone("b");
+    m.toolCall("c");
+    m.toolDone("c");
+    m.toolCall("d");
+    m.addActions(4);
+    m.addActions(-3);
+    expect(m.usage).toMatchObject({ toolCalls: 4, turns: 3, actions: 8 });
+  });
+
   it("never reports a negative delta and handles junk responses", () => {
     const m = new UsageMeter(pricing);
     m.usageUpdate({ used: 1, cost: { amount: 0.5, currency: "USD" } });

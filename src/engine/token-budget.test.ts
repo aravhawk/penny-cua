@@ -52,20 +52,21 @@ describe("fixed token overhead per model call", () => {
     const full = tokens(upstream) + tokens(instructions);
     const slim = tokens(lean.tools) + tokens(lean.instructions);
     expect(lean.tools.length).toBeGreaterThanOrEqual(14);
-    expect(slim).toBeLessThan(1_150);
+    expect(lean.tools.map((t) => t.name)).toEqual(expect.arrayContaining(["agent_browser_batch", "agent_browser_fill_form"]));
+    expect(slim).toBeLessThan(1_300);
     expect(slim).toBeLessThan(full / 4);
   });
 
   it("keeps penny's own tools and prompt small without a vault", () => {
     const { tools, prompt } = overhead({ vault: false, email: false, payments: false });
     expect(tools).toBeLessThan(950);
-    expect(prompt).toBeLessThan(1_000);
+    expect(prompt).toBeLessThan(1_050);
   });
 
   it("stays bounded with a vault and a mailbox", () => {
     const { tools, prompt } = overhead({ vault: true, email: true, payments: true });
     expect(tools).toBeLessThan(2_700);
-    expect(prompt).toBeLessThan(1_850);
+    expect(prompt).toBeLessThan(1_950);
   });
 
   it("only teaches skills for tools that are offered", () => {

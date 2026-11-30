@@ -1,12 +1,18 @@
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, posix, resolve, sep } from "node:path";
-import type { ArtifactRef, Redactor, Task, TaskEvent, TaskEventBody } from "../types.js";
+import { EMPTY_USAGE, type ArtifactRef, type Redactor, type Task, type TaskEvent, type TaskEventBody } from "../types.js";
 import { newId } from "../util/ids.js";
 import { nowIso } from "../util/time.js";
 import { readJsonFile, writeFileAtomic, writeJsonFile } from "../util/fs.js";
 import { NotFoundError } from "../util/errors.js";
 
 const MAX_ARTIFACT_BYTES = 64 * 1024 * 1024;
+
+/** Tasks saved before usage had turns and actions get zeros for them. */
+function readTask(file: string): Task {
+  const task = JSON.parse(readFileSync(file, "utf8")) as Task;
+  return { ...task, usage: { ...EMPTY_USAGE, ...task.usage } };
+}
 
 /** Engine-private per-task state that survives restarts (session id, cost baseline, recovery counter). */
 export interface TaskRuntimeState {
@@ -68,7 +74,7 @@ export class TaskStore {
       const file = join(this.tasksDir, entry.name, "task.json");
       if (!existsSync(file)) continue;
       try {
-        tasks.push(JSON.parse(readFileSync(file, "utf8")) as Task);
+        tasks.push(readTask(file));
       } catch {
         continue;
       }
@@ -79,7 +85,7 @@ export class TaskStore {
   get(id: string): Task | undefined {
     if (!/^[A-Za-z0-9_-]+$/.test(id)) return undefined;
     const file = join(this.taskDir(id), "task.json");
-    return existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as Task) : undefined;
+    return existsSync(file) ? readTask(file) : undefined;
   }
 
   /** Writes task.json redacted, except the callback secret, which later webhook deliveries sign with. */
