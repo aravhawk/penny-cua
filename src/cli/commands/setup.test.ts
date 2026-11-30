@@ -40,7 +40,8 @@ function steps(over: Partial<SetupSteps> = {}, answers: { confirm?: boolean[]; a
       vault: async () => ({ initialized: false }),
       createVault: async () => (actions.push("vault"), true),
       serviceEnvFile: "/home/pi/.penny-cua/service.env",
-      checkPort: async () => undefined,
+      portPlan: async () => ({ host: "127.0.0.1", port: 8788, suggested: 8788 }),
+      checkPort: async () => ({ free: true }),
       keychainReachable: false,
       storeVaultPassphrase: async (p) => (actions.push(`env:${p}`), p === "right-pass" ? undefined : "That passphrase does not open the vault."),
       vaultToKeyfile: async (p) => (actions.push(`keyfile:${p ?? ""}`), p === "wrong" ? "That passphrase does not open the vault." : undefined),
@@ -223,38 +224,53 @@ describe("runSetup", () => {
   });
 
   describe("the server port", () => {
-    const busy = { port: 8788, holder: "node /home/pi/cc-mcp/dist/index.js (pid 812)", next: 8789 };
+    const holder = "node /home/pi/cc-mcp/dist/index.js (pid 812)";
+    const busy8788 = async (port: number) => (port === 8788 ? { free: false, holder } : { free: true });
 
-    it("names who holds the port and moves to the next free one before the service starts", async () => {
-      const order: string[] = [];
-      const t = steps({ checkPort: async () => busy, setConfigValue: (path, text) => (order.push(`${path.join(".")}=${text}`), []), installService: async () => (order.push("service"), { unitFile: "/u", running: true, notes: [] }) }, { confirm: [false, false, true, true] });
+    it("suggests the default when it is free, and Enter keeps it without writing anything", async () => {
+      const t = steps();
       await runSetup(t.steps);
-      expect(t.said.join("\n")).toContain("Port 8788 is already in use by node /home/pi/cc-mcp/dist/index.js (pid 812)");
+      expect(t.written).toEqual([]);
+      expect(t.said.join("\n")).toContain("✔ Port 8788");
+    });
+
+    it("names who holds the default and suggests the next free port, which Enter saves before the service starts", async () => {
+      const order: string[] = [];
+      const t = steps({ portPlan: async () => ({ host: "127.0.0.1", port: 8788, suggested: 8789 }), checkPort: busy8788, setConfigValue: (path, text) => (order.push(`${path.join(".")}=${text}`), []), installService: async () => (order.push("service"), { unitFile: "/u", running: true, notes: [] }) }, { confirm: [false, false, true] });
+      await runSetup(t.steps);
+      expect(t.said.join("\n")).toContain(`Port 8788 is already in use by ${holder}; suggesting 8789`);
       expect(order).toEqual(["server.port=8789", "service"]);
     });
 
-    it("moves the port before the token endpoint is printed, and asks only once", async () => {
-      let asked = 0;
-      const order: string[] = [];
-      const t = steps({ checkPort: async () => (asked++, busy), setConfigValue: (path, text) => (order.push(`${path.join(".")}=${text}`), []), createToken: async () => (order.push("token"), { token: "pc_abc", url: "http://127.0.0.1:8789" }) }, { confirm: [false, true, true, true] });
+    it("asks again after something that is not a port, a port out of range, or a port in use", async () => {
+      const t = steps({ checkPort: busy8788 }, { text: { "Port for": ["abc", "70000", "0", "8788", "9100"] } });
       await runSetup(t.steps);
-      expect(order.slice(0, 2)).toEqual(["server.port=8789", "token"]);
-      expect(asked).toBe(1);
+      const said = t.said.join("\n");
+      expect(said).toContain('"abc" is not a port number');
+      expect(said).toContain('"70000" is not a port number');
+      expect(said).toContain('"0" is not a port number');
+      expect(said).toContain(`Port 8788 is already in use by ${holder}`);
+      expect(t.written).toEqual([{ path: ["server", "port"], text: "9100" }]);
     });
 
-    it("keeps the port when the person declines, and says the HTTP server will not start", async () => {
-      const t = steps({ checkPort: async () => busy }, { confirm: [false, false, true, false] });
+    it("keeps the current port after a few bad answers instead of exiting, and says what that means when it is taken", async () => {
+      const t = steps({ checkPort: busy8788 }, { text: { "Port for": ["x", "y", "z"] } });
       const result = await runSetup(t.steps);
       expect(t.written).toEqual([]);
       expect(result.service).toBe("installed");
-      expect(t.said.join("\n")).toContain("HTTP/MCP server cannot start");
+      expect(t.said.join("\n")).toContain("cannot start until it is freed");
     });
 
-    it("says so when there is no free port to offer", async () => {
-      const t = steps({ checkPort: async () => ({ port: 8788 }) }, { confirm: [false, false, true] });
+    it("asks again when saving the port is refused", async () => {
+      const t = steps({ setConfigValue: (path, text) => (text === "9100" ? [{ path, message: "refused" }] : []) }, { text: { "Port for": ["9100", "9200"] } });
       await runSetup(t.steps);
-      expect(t.said.join("\n")).toContain("Port 8788 is already in use.");
-      expect(t.written).toEqual([]);
+      expect(t.said.join("\n")).toContain("server.port: refused");
+    });
+
+    it("prints the tunnel instruction with the chosen port", async () => {
+      const t = steps({}, { confirm: [false, true, true], text: { "Port for": ["9100"] } });
+      await runSetup(t.steps);
+      expect(t.said.join("\n")).toContain("point the tunnel at http://127.0.0.1:9100");
     });
 
     it("reports when the service started without its HTTP server", async () => {

@@ -50,8 +50,10 @@ export interface SetupSteps {
   /** Where the service reads PENNY_CUA_VAULT_PASSPHRASE and other secrets from. */
   serviceEnvFile: string;
   serviceSupported: boolean;
-  /** Whether the background service would find the server port taken: the port, who holds it when known, and the next free one. Undefined when it is free or already ours. */
-  checkPort(): Promise<{ port: number; holder?: string; next?: number } | undefined>;
+  /** The configured listen address and port, and the port to suggest: the configured one when it is free, else the next free one. */
+  portPlan(): Promise<{ host: string; port: number; suggested: number }>;
+  /** Whether a port can be listened on (the daemon's own port counts as free), and who holds it when it cannot. */
+  checkPort(port: number): Promise<{ free: boolean; holder?: string }>;
   /** Whether a vault key kept in the OS keychain would be reachable from the background service. */
   keychainReachable: boolean;
   /** Check the passphrase opens the vault, then store it in service.env (mode 600). Returns what went wrong, or undefined. */
@@ -114,16 +116,41 @@ async function repairConfig(steps: SetupSteps): Promise<string | undefined> {
   return undefined;
 }
 
-/** The server listens on server.port; when something else holds it, say what and offer the next free port. */
-async function choosePort(steps: SetupSteps): Promise<void> {
-  const busy = await steps.checkPort();
-  if (!busy) return;
+/** Ask which port the HTTP/MCP server uses, suggesting one that is free here. Enter accepts it. Returns the address in use. */
+async function askPort(steps: SetupSteps): Promise<string> {
   const { say, prompt } = steps;
-  say(`  ✘ Port ${busy.port} is already in use${busy.holder ? ` by ${busy.holder}` : ""}.`);
-  if (busy.next === undefined) return say("    Free it or set server.port in the config; until then the HTTP/MCP server cannot start (penny-cua run still works).");
-  if (!(await prompt.confirm(`Use port ${busy.next} instead?`, true))) return say(`    Keeping ${busy.port}. Until it is free the HTTP/MCP server cannot start (penny-cua run still works).`);
-  const problems = steps.setConfigValue(["server", "port"], String(busy.next));
-  say(problems.length === 0 ? `  ✔ Using port ${busy.next}` : showIssues(problems));
+  const { host, port, suggested } = await steps.portPlan();
+  const where = (n: number): string => `${["0.0.0.0", "::"].includes(host) ? "127.0.0.1" : host}:${n}`;
+  if (suggested !== port) {
+    const { holder } = await steps.checkPort(port);
+    say(`  Port ${port} is already in use${holder ? ` by ${holder}` : ""}; suggesting ${suggested}.`);
+  }
+  for (let attempt = 0; attempt < MAX_TRIES; attempt++) {
+    const answer = (await prompt.text("Port for the HTTP/MCP server", String(suggested))).trim();
+    const chosen = Number(answer);
+    if (!/^\d+$/.test(answer) || chosen < 1 || chosen > 65535) {
+      say(`  ✘ "${answer}" is not a port number (1 to 65535).`);
+      continue;
+    }
+    const status = await steps.checkPort(chosen);
+    if (!status.free) {
+      say(`  ✘ Port ${chosen} is already in use${status.holder ? ` by ${status.holder}` : ""}.`);
+      continue;
+    }
+    if (chosen === port) {
+      say(`  ✔ Port ${chosen}`);
+      return where(chosen);
+    }
+    const problems = steps.setConfigValue(["server", "port"], String(chosen));
+    if (problems.length > 0) {
+      say(showIssues(problems));
+      continue;
+    }
+    say(`  ✔ Port ${chosen}`);
+    return where(chosen);
+  }
+  say(`  Port left at ${port}${(await steps.checkPort(port)).free ? "" : "; it is in use, so the HTTP/MCP server cannot start until it is freed (penny-cua run still works)"}.`);
+  return where(port);
 }
 
 /** A background service cannot type a passphrase or (usually) reach the OS keychain: make sure it can open the vault, or say plainly that it cannot. */
@@ -172,7 +199,7 @@ async function askPublicUrl(steps: SetupSteps): Promise<void> {
 }
 
 /** Ask for a client name and create a token for it. */
-async function createClientToken(steps: SetupSteps): Promise<boolean> {
+async function createClientToken(steps: SetupSteps, address: string): Promise<boolean> {
   const { say, prompt } = steps;
   for (let attempt = 0; attempt < MAX_TRIES; attempt++) {
     const name = (await prompt.text("Name for this client (1-80 characters)", "my-agent")).trim();
@@ -182,7 +209,7 @@ async function createClientToken(steps: SetupSteps): Promise<boolean> {
     }
     try {
       const { token, url } = await steps.createToken(name);
-      say(`  ✔ Token for ${name} (shown once): ${token}\n    Treat it like a password: paste it only into that client's settings, never into a chat, issue or log.\n    MCP endpoint: ${url}/mcp\n    Remote access through a Cloudflare Tunnel: docs/DEPLOYMENT.md`);
+      say(`  ✔ Token for ${name} (shown once): ${token}\n    Treat it like a password: paste it only into that client's settings, never into a chat, issue or log.\n    MCP endpoint: ${url}/mcp\n    Remote access through a Cloudflare Tunnel: point the tunnel at http://${address} (docs/DEPLOYMENT.md)`);
       return true;
     } catch (err) {
       say(`  ✘ ${errorMessage(err)}`);
@@ -202,7 +229,7 @@ export async function runSetup(steps: SetupSteps): Promise<SetupResult> {
     if (blocked) return { ...result, blocked };
   }
 
-  say("1/5 Environment");
+  say("1/6 Environment");
   const problems = steps.problems().filter((r) => r.status === "fail");
   if (problems.length > 0) {
     say(problems.map(show).join("\n"));
@@ -210,7 +237,7 @@ export async function runSetup(steps: SetupSteps): Promise<SetupResult> {
   }
   say("  ✔ Node, agent-browser and Chromium are ready");
 
-  say("2/5 Agent");
+  say("2/6 Agent");
   const agent = await prompt.choose("Which ACP agent should do the work?", steps.agentNames, steps.savedAgent() ?? steps.defaultAgent);
   result.agent = agent;
   const missing = steps.agentProblems(agent).filter((r) => r.status === "fail");
@@ -228,7 +255,7 @@ export async function runSetup(steps: SetupSteps): Promise<SetupResult> {
   steps.saveAgent(agent);
   say(`  ✔ ${agent} starts and is logged in`);
 
-  say("3/5 Vault");
+  say("3/6 Vault");
   let vault = await steps.vault();
   if (vault.initialized) {
     result.vault = "kept";
@@ -239,28 +266,22 @@ export async function runSetup(steps: SetupSteps): Promise<SetupResult> {
     if (result.vault === "created") vault = await steps.vault();
   } else say("  Skipped. Run penny-cua vault init when you want one.");
 
-  let portChecked = false;
-  const checkPortOnce = async (): Promise<void> => {
-    if (portChecked) return;
-    portChecked = true;
-    await choosePort(steps);
-  };
+  say("4/6 Server port");
+  const address = await askPort(steps);
 
-  say("4/5 Other agents");
+  say("5/6 Other agents");
   if (await prompt.confirm("Create a token so another agent (Claude Code, Cursor, ...) can hand tasks to penny-cua?", false)) {
-    await checkPortOnce();
     await askPublicUrl(steps);
-    result.token = await createClientToken(steps);
+    result.token = await createClientToken(steps, address);
     if (!result.token) say("  No token created. penny-cua token create <name> makes one later.");
   } else say("  Skipped. penny-cua token create <name> makes one later.");
 
-  say("5/5 Background service");
+  say("6/6 Background service");
   if (!steps.serviceSupported) {
     result.service = "unsupported";
     say("  Not supported on this system; run penny-cua serve under your own process manager.");
   } else if (await prompt.confirm("Install the service so penny-cua runs headless in the background and starts at boot?", true)) {
     try {
-      await checkPortOnce();
       if (vault.initialized) result.vaultUnlock = await prepareVault(steps, vault.protection);
       const installed = await steps.installService();
       result.service = "installed";
@@ -377,12 +398,18 @@ export function register(program: Command, load: () => LoadedConfig): void {
           keychainReachable,
           storeVaultPassphrase: (passphrase) => storeVaultPassphrase({ vaultFile: paths.vaultFile, envFile: join(paths.home, "service.env") }, passphrase),
           vaultToKeyfile: (passphrase) => vaultToKeyfile({ vaultFile: paths.vaultFile }, passphrase),
-          checkPort: async () => {
+          checkPort: async (port) => {
+            const { host } = loadConfigLenient({ file: location, home: paths.home }).config.server;
+            const state = readHttpState(paths.runDir);
+            if ((state?.state === "listening" && state.port === port) || (await isPortFree(host, port))) return { free: true };
+            const holder = await portHolder(port);
+            return { free: false, ...(holder ? { holder } : {}) };
+          },
+          portPlan: async () => {
             const { host, port } = loadConfigLenient({ file: location, home: paths.home }).config.server;
             const state = readHttpState(paths.runDir);
-            if ((state?.state === "listening" && state.port === port) || (await isPortFree(host, port))) return undefined;
-            const [holder, next] = await Promise.all([portHolder(port), nextFreePort(host, port)]);
-            return { port, ...(holder ? { holder } : {}), ...(next === undefined ? {} : { next }) };
+            const free = (state?.state === "listening" && state.port === port) || (await isPortFree(host, port));
+            return { host, port, suggested: free ? port : ((await nextFreePort(host, port)) ?? port) };
           },
           serviceSupported: process.platform === "linux" || process.platform === "darwin",
           installService: () => installService(serviceContext(loadConfigLenient({ file: location, home: paths.home }))),
