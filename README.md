@@ -61,6 +61,19 @@ Or let the host launch it: `{"command": "npx", "args": ["-y", "penny-cua", "serv
 Reply with `answer_question` and the same browser session carries on. Client configs for Claude, Cursor and others are in [docs/SERVER.md](docs/SERVER.md);
 the delegation loop and webhooks are in [docs/HANDOFF.md](docs/HANDOFF.md).
 
+## Agent skills
+
+Teach your coding agent (Claude Code, Cursor, Codex, OpenCode, Hark and others) to use penny-cua with [Agent Skills](https://skills.sh):
+
+```bash
+npx skills add aravhawk/penny-cua
+```
+
+* `penny-cua`: hand off browser and desktop tasks. It covers writing the prompt with success criteria and `outputSchema`, `startUrl`, `allowedDomains` and `budgetUsd`, referring to vault logins by label, the start, wait and answer loop, Link payment approvals, results, failures and when not to delegate.
+* `penny-cua-setup`: install, the setup wizard, the port, unlocking the vault for the service, Link payments, tokens and client configs, Cloudflare Tunnel and doctor-driven troubleshooting.
+
+The skills live in [skills/](skills). `tests/skills/skills.test.ts` checks that every tool, command, flag and config key they name exists.
+
 ## Logins and 2FA
 
 ```bash

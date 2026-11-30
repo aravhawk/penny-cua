@@ -42,7 +42,7 @@
   "files": [
     "dist",
     "docs",
-    "skills",
+    "prompts",
     "examples",
     "deploy",
     "README.md",

@@ -3,8 +3,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { DesktopCapabilities, TaskSpec } from "../types.js";
 
-/** Skills shipped with the package (`skills/*.md`), resolved relative to this file so src/ and dist/ both work. */
-export const BUILTIN_SKILLS_DIR = fileURLToPath(new URL("../../skills/", import.meta.url));
+/** Skills shipped with the package (`prompts/*.md`), resolved relative to this file so src/ and dist/ both work. */
+export const BUILTIN_SKILLS_DIR = fileURLToPath(new URL("../../prompts/", import.meta.url));
 
 const SKILL_ORDER = ["core", "browser", "desktop", "hitl", "identity", "captcha", "payments"];
 
