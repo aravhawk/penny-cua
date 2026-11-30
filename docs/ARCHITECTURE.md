@@ -35,7 +35,7 @@ Modules talk through the interfaces in `src/types.ts` (`Engine`, `Vault`, `Brows
 ## One task
 
 1. `startTask` stores the task and queues it. When a slot is free the runner creates the task directory, mints a per-task RPC token and asks the browser factory for a Chromium session and MCP servers.
-2. The runner spawns the ACP agent in the task directory with a minimal environment, opens a session with the browser, desktop and `penny` MCP servers, and sends the prompt (built from `skills/*.md` plus the task).
+2. The runner spawns the ACP agent in the task directory with a minimal environment, opens a session with the browser, desktop and `penny` MCP servers, and sends the prompt (built from `prompts/*.md` plus the task).
 3. Agent tool calls reach agent-browser through the redacting proxy and the daemon's tools through the relay. A tool that needs a human pauses the task (`waiting_input`) until an answer arrives or the question times out.
 4. The task ends when the agent calls `finish_task`, or when a cap (steps, time, budget) stops it. The runner writes `summary.json`, closes the browser and fires the webhook.
 

@@ -10,7 +10,7 @@ createEngine(deps) ──▶ PennyEngine (Engine + start())
    ├─ acp/            client (spawn + stdio JSON-RPC), presets, allowlisted env, permission policy, usage meter
    ├─ hitl.ts         question broker (waiting_input, answer validation, timeouts)
    ├─ tools/          loopback RPC server, stdio MCP relay (`penny-cua tools-mcp`), built-in tools
-   ├─ prompt.ts       skills/*.md + task section; user overrides in paths.skillsDir
+   ├─ prompt.ts       prompts/*.md + task section; user overrides in paths.skillsDir
    ├─ schedule.ts, cron.ts, webhook.ts, notifiers/   ops
    └─ control.ts      unix socket in run/ used by `penny-cua tasks answer|cancel`
 ```
