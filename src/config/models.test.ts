@@ -10,10 +10,12 @@ describe("isLargeModel", () => {
 });
 
 describe("vision and escalation config", () => {
-  it("defaults to GLM-5.3 Flash for both, on", () => {
+  it("defaults to the agent's own model for both, on, with no second model", () => {
     const config = configSchema.parse({});
-    expect(config.vision).toMatchObject({ enabled: true, model: "z-ai/glm-5.3-flash", maxCalls: 6 });
-    expect(config.escalation).toMatchObject({ enabled: true, model: "z-ai/glm-5.3-flash", steps: 8, maxPerTask: 2 });
+    expect(config.vision).toMatchObject({ enabled: true, lowPx: 512, maxCalls: 6 });
+    expect(config.vision.model).toBeUndefined();
+    expect(config.escalation).toMatchObject({ enabled: true, effort: "max", steps: 8, maxPerTask: 2 });
+    expect(config.escalation.model).toBeUndefined();
   });
   it("accepts Haiku and Luna when configured on purpose", () => {
     expect(configSchema.parse({ escalation: { model: "claude-haiku-5-5" }, vision: { model: "gpt-6-luna" } }).escalation.model).toBe("claude-haiku-5-5");

@@ -32,7 +32,7 @@ export type MockAction =
 
 export interface MockScript {
   turns: MockAction[][];
-  caps?: { loadSession?: boolean; resume?: boolean; auth?: "required" | "listed" | "none"; configModel?: boolean; models?: string[] };
+  caps?: { loadSession?: boolean; resume?: boolean; auth?: "required" | "listed" | "none"; configModel?: boolean; models?: string[]; efforts?: string[] };
   /** JSON-lines file recording what the agent received (prompts, permission outcomes, model changes...). */
   logFile?: string;
 }
@@ -87,6 +87,7 @@ async function main(): Promise<void> {
   let cancel: AbortController | undefined;
   let sessionId = "";
   let currentModel = caps.models?.[0] ?? "default";
+  let currentEffort = caps.efforts?.[0] ?? "default";
   let pennyRpc: { endpoint: string; token: string } | undefined;
 
   const connectMcp = async (servers: McpServer[]): Promise<void> => {
@@ -109,12 +110,16 @@ async function main(): Promise<void> {
       promise.then(resolve, reject);
     });
 
-  const configOptions = (): unknown[] =>
-    caps.models
+  const effortOption = (): unknown[] => (caps.efforts ? [{ id: "effort", name: "Effort", category: "thought_level", type: "select", currentValue: currentEffort, options: caps.efforts.map((value) => ({ value, name: value })) }] : []);
+
+  const configOptions = (): unknown[] => [
+    ...effortOption(),
+    ...(caps.models
       ? [{ id: "model", name: "Model", category: "model", type: "select", currentValue: currentModel, options: caps.models.map((value) => ({ value, name: value })) }]
       : caps.configModel
       ? [{ id: "model", name: "Model", category: "model", type: "select", currentValue: "default", options: [{ value: "default", name: "Default" }, { value: "mock-fast", name: "Fast" }] }]
-      : [];
+      : []),
+  ];
 
   const runAction = async (action: MockAction, client: AgentContext, signal: AbortSignal, meta: { usage?: Record<string, unknown>; metaOnly?: boolean }): Promise<StopReason | undefined> => {
     const update = (u: Record<string, unknown>): Promise<void> => client.notify(methods.client.session.update, { sessionId, update: u as never });
@@ -213,7 +218,10 @@ async function main(): Promise<void> {
     .onRequest(methods.agent.session.setConfigOption, ({ params }) => {
       const value = (params as { value?: unknown }).value;
       log({ type: "setConfigOption", configId: params.configId, value });
-      if (caps.models) {
+      if (params.configId === "effort") {
+        if (typeof value !== "string" || !caps.efforts?.includes(value)) throw new RequestError(-32602, `Unknown effort: ${String(value)}`);
+        currentEffort = value;
+      } else if (caps.models) {
         if (typeof value !== "string" || !caps.models.includes(value)) throw new RequestError(-32602, `Unknown model: ${String(value)}`);
         currentModel = value;
       }
@@ -221,7 +229,7 @@ async function main(): Promise<void> {
     })
     .onRequest(methods.agent.session.prompt, async ({ params, client }) => {
       const text = params.prompt.map((b) => (b.type === "text" ? b.text : "")).join("\n");
-      log({ type: "prompt", turn, text, model: currentModel, images: params.prompt.filter((b) => b.type === "image").length });
+      log({ type: "prompt", turn, text, model: currentModel, effort: currentEffort, images: params.prompt.filter((b) => b.type === "image").length });
       cancel = new AbortController();
       const actions = script.turns[turn] ?? [{ say: "done" }];
       turn += 1;

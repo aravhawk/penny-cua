@@ -206,24 +206,29 @@ const notLarge = (what: string) => (model: string, ctx: z.RefinementCtx): void =
 };
 
 const visionConfig = z.object({
-  /** Ask a vision model for help on rule triggers (a visual task, an empty accessibility tree, a stuck agent, a final submit). */
+  /** On rule triggers (a visual task, an empty accessibility tree, a stuck agent, a final submit) put an annotated screenshot in front of the agent's own model. */
   enabled: z.boolean().default(true),
-  /** The ACP agent that serves the helper model. */
-  agent: z.string().default("command-code"),
-  /** Command Code model id of the vision helper. */
-  model: z.string().superRefine(notLarge("vision.model")).default("z-ai/glm-5.3-flash"),
-  /** Most helper calls one task may make. */
+  /** Longest side, in pixels, of the first screenshot; a second look at the same page state is sent at full size. */
+  lowPx: z.number().int().min(128).default(512),
+  /** Most screenshots one task may ask for. */
   maxCalls: z.number().int().min(0).default(6),
+  /** Optional: ask this model in its own session instead of the agent's own (for example z-ai/glm-5.3-flash). Never a large model. */
+  model: z.string().superRefine(notLarge("vision.model")).optional(),
+  /** The ACP agent that serves vision.model. */
+  agent: z.string().default("command-code"),
   timeoutSec: z.number().int().min(5).default(60),
 });
 
 const escalationConfig = z.object({
-  /** When the agent is stuck, let a second small model drive for a few steps, then hand back. */
+  /** When the agent is stuck, retry with its own model at a higher reasoning effort, with a screenshot and a failure summary, then go back. */
   enabled: z.boolean().default(true),
-  /** Escalation applies only while this agent drives the task (its model ids are the ones below). */
+  /** Escalation applies only while this agent drives the task. */
   agent: z.string().default("command-code"),
-  model: z.string().superRefine(notLarge("escalation.model")).default("z-ai/glm-5.3-flash"),
-  /** Tool calls the escalation model gets before the main model takes over again. */
+  /** Reasoning effort for the retry; the session's own effort comes back afterwards. */
+  effort: z.string().default("max"),
+  /** Optional: also switch to this model for the retry (for example z-ai/glm-5.3-flash). Never a large model. */
+  model: z.string().superRefine(notLarge("escalation.model")).optional(),
+  /** Tool calls the retry gets before the normal settings come back. */
   steps: z.number().int().min(1).default(8),
   /** Most escalations one task may use. */
   maxPerTask: z.number().int().min(0).default(2),

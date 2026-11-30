@@ -29,7 +29,7 @@ import { buildPrompt } from "./prompt.js";
 import type { TaskStore } from "./store.js";
 import { createBuiltinTools } from "./tools/builtin.js";
 import { defaultRelayCommand } from "./tools/relay-command.js";
-import type { ToolsRpcServer } from "./tools/rpc-server.js";
+import type { LookAnswer, ToolsRpcServer } from "./tools/rpc-server.js";
 
 /** Terminal outcome of one run; `undefined` from {@link TaskRun.execute} means the run was interrupted by shutdown. */
 export interface RunOutcome {
@@ -70,8 +70,8 @@ const MIME_BY_EXT: Record<string, string> = {
 const CHUNK_FLUSH_MS = 1000;
 const MAX_EVENT_TEXT = 8000;
 const FINISH_GRACE_MS = 2500;
-const STUCK_PROMPT = (reason: string): string =>
-  `Your last approach is stuck (${reason}). Continue the same task from the current page: take one fresh snapshot, try a different element or a direct URL, and do not repeat the failing action.`;
+const STUCK_PROMPT = (reason: string, withShot: boolean): string =>
+  `Your last approach is stuck (${reason}). ${withShot ? "The attached screenshot shows the page now; label N marks element @eN. " : ""}Continue the same task from the current page: take one fresh snapshot, try a different element or a direct URL, and do not repeat the failing action.`;
 const HAND_BACK_PROMPT = "Continue the task from the current page. Take one fresh snapshot first.";
 
 const NUDGE = "You stopped without calling finish_task. Call finish_task now with outcome, summary and data (if the task asked for data). Do not browse any further.";
@@ -148,7 +148,8 @@ export class TaskRun {
   private baseModel: string | undefined;
   private currentModel: string | undefined;
   private escalatedUntilStep: number | undefined;
-  private switchPlan: { model: string | undefined; prompt: string; escalate: boolean } | undefined;
+  private switchPlan: { prompt: string; escalate: boolean } | undefined;
+  private effortToRestore: string | undefined;
   private escalationsUsed = 0;
   private vision: VisionHelper | undefined;
   private visionAsked = 0;
@@ -339,16 +340,18 @@ export class TaskRun {
 
   private async turnLoop(conn: AcpConnection, first: string): Promise<void> {
     let prompt = first;
+    let images: Buffer[] = [];
     let nudged = false;
     for (;;) {
-      const stop = await this.runTurn(conn, prompt);
+      const stop = await this.runTurn(conn, prompt, images);
+      images = [];
       if (this.ended || this.finished || this.interrupted) return;
       if (this.switchPlan) {
-        prompt = await this.switchModel(conn, this.switchPlan);
+        ({ prompt, images } = await this.switchModel(conn, this.switchPlan));
         this.switchPlan = undefined;
         continue;
       }
-      if (stop === "end_turn" && this.escalatedUntilStep !== undefined) await this.switchModel(conn, { model: this.baseModel, prompt: HAND_BACK_PROMPT, escalate: false });
+      if (stop === "end_turn" && this.escalatedUntilStep !== undefined) await this.switchModel(conn, { prompt: HAND_BACK_PROMPT, escalate: false });
       const notice = usageLimitNotice(this.lastAgentMessage);
       if (notice) {
         this.ended = { status: "failed", error: limitError(notice) };
@@ -379,32 +382,64 @@ export class TaskRun {
   private onStuck(reason: string): void {
     const cfg = this.config.escalation;
     if (!cfg.enabled || this.agentName !== cfg.agent || this.escalatedUntilStep !== undefined || this.switchPlan || this.escalationsUsed >= cfg.maxPerTask) return;
-    this.requestSwitch({ model: cfg.model, prompt: STUCK_PROMPT(reason), escalate: true });
+    this.requestSwitch({ prompt: reason, escalate: true });
   }
 
-  private async switchModel(conn: AcpConnection, plan: NonNullable<TaskRun["switchPlan"]>): Promise<string> {
-    const note = plan.escalate ? `stuck: ${this.config.escalation.model} drives for ${this.config.escalation.steps} steps` : "back to the main model";
-    try {
-      await conn.applyModel(plan.model, this.configOptions);
-      this.currentModel = plan.model;
-      if (plan.escalate) {
-        this.escalationsUsed += 1;
-        this.meter.escalated();
-        this.escalatedUntilStep = this.meter.usage.steps + this.config.escalation.steps;
-      } else this.escalatedUntilStep = undefined;
-      this.host.emit(this.taskId, { type: "log", level: "info", text: `model switch (${note})` });
-    } catch (err) {
+  /**
+   * Escalate (stuck: the agent's own model at a higher reasoning effort, with a screenshot) or hand back (the
+   * effort and model the task started with). The session and its history carry over either way.
+   */
+  private async switchModel(conn: AcpConnection, plan: NonNullable<TaskRun["switchPlan"]>): Promise<{ prompt: string; images: Buffer[] }> {
+    const cfg = this.config.escalation;
+    if (!plan.escalate) {
+      try {
+        if (this.effortToRestore) await conn.applyEffort(this.effortToRestore, this.configOptions);
+        if (cfg.model) await conn.applyModel(this.baseModel, this.configOptions);
+        this.currentModel = this.baseModel;
+      } catch (err) {
+        this.host.emit(this.taskId, { type: "log", level: "warn", text: `switching back failed, staying on ${this.currentModel ?? "the agent default"}: ${errorMessage(err)}` });
+      }
+      this.effortToRestore = undefined;
       this.escalatedUntilStep = undefined;
-      this.host.emit(this.taskId, { type: "log", level: "warn", text: `model switch failed, staying on ${this.currentModel ?? "the agent default"}: ${errorMessage(err)}` });
+      this.host.emit(this.taskId, { type: "log", level: "info", text: "escalation over: back to the normal settings" });
+      return { prompt: plan.prompt, images: [] };
     }
-    return plan.prompt;
+    this.escalationsUsed += 1;
+    this.meter.escalated();
+    this.escalatedUntilStep = this.meter.usage.steps + cfg.steps;
+    this.effortToRestore = await conn.applyEffort(cfg.effort, this.configOptions);
+    try {
+      if (cfg.model) {
+        await conn.applyModel(cfg.model, this.configOptions);
+        this.currentModel = cfg.model;
+      }
+    } catch (err) {
+      this.host.emit(this.taskId, { type: "log", level: "warn", text: `escalation model failed, staying on ${this.currentModel ?? "the agent default"}: ${errorMessage(err)}` });
+    }
+    const images: Buffer[] = [];
+    try {
+      if (this.env && this.config.vision.enabled) {
+        images.push(await this.env.driver.screenshot({ annotate: true }));
+        this.applyUsage(this.meter.visionCall(0));
+      }
+    } catch (err) {
+      this.host.emit(this.taskId, { type: "log", level: "warn", text: `escalation screenshot failed: ${errorMessage(err)}` });
+    }
+    this.host.emit(this.taskId, { type: "log", level: "info", text: `stuck (${plan.prompt}): retrying with ${this.effortToRestore ? `effort ${cfg.effort}` : "the same settings"}${images.length ? " and a screenshot" : ""} for ${cfg.steps} steps` });
+    return { prompt: STUCK_PROMPT(plan.prompt, images.length > 0), images };
   }
 
-  /** Answer the browser proxy's look: an annotated, blurred screenshot put to the vision helper. */
-  private async look(reason: string, question: string): Promise<string | undefined> {
+  /** Answer the browser proxy's look: a helper model's answer when vision.model is set, else a go-ahead to screenshot for the agent's own model. */
+  private async look(reason: string, question: string): Promise<LookAnswer | undefined> {
     const cfg = this.config.vision;
     if (!cfg.enabled || !this.env || this.ended || this.finished || this.visionAsked >= cfg.maxCalls) return undefined;
+    if (!cfg.model && reason === "final submit") return undefined;
     this.visionAsked += 1;
+    if (!cfg.model) {
+      this.applyUsage(this.meter.visionCall(0));
+      this.host.emit(this.taskId, { type: "log", level: "info", text: `vision (${reason}): screenshot for ${this.currentModel ?? "the agent"}` });
+      return { capture: true };
+    }
     try {
       const png = await this.env.driver.screenshot({ annotate: true });
       this.vision ??= new VisionHelper({
@@ -417,17 +452,17 @@ export class TaskRun {
       });
       const task = this.requireTask();
       const answer = await this.vision.ask(png, `Task: ${this.redactor.redact(task.spec.prompt).slice(0, 300)}\n${question}`);
-      this.host.emit(this.taskId, { type: "log", level: "info", text: `vision (${reason}): ${answer.text.slice(0, 160)}` });
+      this.host.emit(this.taskId, { type: "log", level: "info", text: `vision (${reason}, ${cfg.model}): ${answer.text.slice(0, 160)}` });
       this.applyUsage(this.meter.visionCall(answer.costUsd));
-      return answer.text || undefined;
+      return answer.text ? { text: answer.text } : undefined;
     } catch (err) {
       this.host.emit(this.taskId, { type: "log", level: "warn", text: `vision helper failed (${reason}): ${errorMessage(err)}` });
       return undefined;
     }
   }
 
-  private async runTurn(conn: AcpConnection, text: string): Promise<string> {
-    const promptPromise = conn.prompt(text).then(
+  private async runTurn(conn: AcpConnection, text: string, images: readonly Buffer[] = []): Promise<string> {
+    const promptPromise = conn.prompt(text, images).then(
       (out) => ({ ok: true as const, out }),
       (error: unknown) => ({ ok: false as const, error }),
     );
@@ -474,7 +509,7 @@ export class TaskRun {
         this.setActivity(title);
         if (isFinishCall(update.title, update.name)) return;
         const steps = this.meter.toolCall(update.toolCallId, this.currentModel ?? "default");
-        if (this.escalatedUntilStep !== undefined && steps >= this.escalatedUntilStep && !this.switchPlan) this.requestSwitch({ model: this.baseModel, prompt: HAND_BACK_PROMPT, escalate: false });
+        if (this.escalatedUntilStep !== undefined && steps >= this.escalatedUntilStep && !this.switchPlan) this.requestSwitch({ prompt: HAND_BACK_PROMPT, escalate: false });
         if (update.status === "completed" || update.status === "failed") this.meter.toolDone(update.toolCallId);
         this.host.update(this.taskId, (t) => {
           t.usage = this.usage;

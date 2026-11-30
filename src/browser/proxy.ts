@@ -4,7 +4,9 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult, type Tool } from "@modelcontextprotocol/sdk/types.js";
 import type { ResolvedBinary } from "./binary.js";
-import { PageWatch, type WatchDeps } from "../vision/watch.js";
+import { captureAnnotated, type Shot } from "../vision/capture.js";
+import { PageWatch, type Hint } from "../vision/watch.js";
+import type { StuckReason } from "../vision/triggers.js";
 import { BATCH_TOOL, BATCH_TOOLS, describeChange, FORM_TOOL, pageUrl, runBatch, runFillForm, type SnapshotMemory } from "./batch.js";
 import { allowedArguments, compactSnapshot, leanTools } from "./lean.js";
 import { VERSION } from "../version.js";
@@ -40,11 +42,21 @@ export function rpcActions(endpoint: string, token: string, fetchImpl: typeof fe
   return async (extra) => void (await rpcPost(endpoint, token, "/actions", { extra }, fetchImpl));
 }
 
-/** The vision rules' two calls into the daemon, which owns the screenshot, the helper and the model switch. */
-export function rpcVision(endpoint: string, token: string, taskIsVisual: boolean, fetchImpl: typeof fetch = fetch): WatchDeps {
+/** The vision rules' calls into the daemon, which counts looks, may ask a helper model and owns the model switch. */
+export interface VisionRpc {
+  taskIsVisual: boolean;
+  /** Longest side of a low-detail screenshot. */
+  lowPx: number;
+  /** A helper model's answer, or capture: true when the agent's own model should get the screenshot, or nothing when the daemon declines. */
+  ask(reason: string, question: string): Promise<{ text?: string; capture?: boolean } | undefined>;
+  stuck(reason: StuckReason): Promise<void>;
+}
+
+export function rpcVision(endpoint: string, token: string, taskIsVisual: boolean, lowPx: number, fetchImpl: typeof fetch = fetch): VisionRpc {
   return {
     taskIsVisual,
-    look: async (reason, question) => ((await rpcPost(endpoint, token, "/look", { reason, question }, fetchImpl)) as { text?: string }).text,
+    lowPx,
+    ask: async (reason, question) => (await rpcPost(endpoint, token, "/look", { reason, question }, fetchImpl)) as { text?: string; capture?: boolean },
     stuck: async (reason) => void (await rpcPost(endpoint, token, "/stuck", { reason }, fetchImpl)),
   };
 }
@@ -83,7 +95,7 @@ export interface ProxyOptions {
   /** Told how many extra actions each batch call ran beyond the call itself. */
   onActions?: (extra: number) => Promise<void>;
   /** Vision rules: look on a trigger, escalate when stuck. Omit to run without them. */
-  vision?: WatchDeps;
+  vision?: VisionRpc;
   /** Add `human: true` to clicks so pointer movement looks like a person's. */
   humanize?: boolean;
   /** Offer only the lean tool set with terse descriptions (default true). */
@@ -121,7 +133,27 @@ export async function runBrowserProxy(opts: ProxyOptions): Promise<void> {
     return (await client.callTool({ name, arguments: humanize ? { human: true, ...args } : args })) as CallToolResult;
   };
   const maxChars = opts.maxOutputChars ?? 0;
-  const watch = opts.vision ? new PageWatch(opts.vision) : undefined;
+  const vision = opts.vision;
+  const watch = vision
+    ? new PageWatch({
+        taskIsVisual: vision.taskIsVisual,
+        stuck: vision.stuck,
+        look: async (reason, question, detail) => {
+          const got = await vision.ask(reason, question);
+          if (got?.text) return { answer: got.text };
+          if (!got?.capture) return undefined;
+          const shot = await captureAnnotated(upstreamCall, { detail, lowPx: vision.lowPx, ...(memory.last !== undefined ? { snapshot: memory.last } : {}) });
+          return { shot: { ...shot, legend: await opts.redact(shot.legend) } };
+        },
+      })
+    : undefined;
+  const withHint = (result: CallToolResult, hint: Hint | undefined): CallToolResult => {
+    if (!hint) return result;
+    const shot: Shot | undefined = hint.shot;
+    const content: CallToolResult["content"] = [...result.content, { type: "text", text: hint.text }];
+    if (shot) content.push({ type: "image", data: shot.data, mimeType: shot.mimeType }, { type: "text", text: shot.legend });
+    return { ...result, content };
+  };
   const textOf = (result: CallToolResult): string => result.content.map((part) => (part.type === "text" ? part.text : "")).join("\n").trim();
   const server = new Server({ name: "browser", version: VERSION }, { capabilities: { tools: {} }, ...(surface.instructions ? { instructions: surface.instructions } : {}) });
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: surface.tools }));
@@ -129,9 +161,16 @@ export async function runBrowserProxy(opts: ProxyOptions): Promise<void> {
     const { name, arguments: given } = req.params;
     let args: Record<string, unknown> = given ?? {};
     if (name === BATCH_TOOL || name === FORM_TOOL) {
-      const outcome = await (name === BATCH_TOOL ? runBatch : runFillForm)(args, upstreamCall, memory, { beforeClick: async (ref) => watch?.beforeClick(ref, memory.last) });
+      let refusal: Hint | undefined;
+      const outcome = await (name === BATCH_TOOL ? runBatch : runFillForm)(args, upstreamCall, memory, {
+        beforeClick: async (ref) => {
+          refusal = await watch?.beforeClick(ref, memory.last);
+          return refusal?.text;
+        },
+      });
       if (outcome.ran > 1) await opts.onActions?.(outcome.ran - 1).catch(() => undefined);
-      return truncateResult(await redactResult(outcome.result, opts.redact), maxChars);
+      const batched = truncateResult(await redactResult(outcome.result, opts.redact), maxChars);
+      return refusal?.shot ? withHint(batched, { text: "", shot: refusal.shot }) : batched;
     }
     if (lean) {
       const allowed = allowedArguments(name);
@@ -141,7 +180,7 @@ export async function runBrowserProxy(opts: ProxyOptions): Promise<void> {
     }
     if (name === "agent_browser_click" && typeof args["selector"] === "string") {
       const refusal = await watch?.beforeClick(args["selector"], memory.last);
-      if (refusal) return { isError: true, content: [{ type: "text", text: refusal }] };
+      if (refusal) return withHint({ isError: true, content: [] }, refusal);
     }
     const result = await upstreamCall(name, args);
     const redacted = await redactResult(result, opts.redact);
@@ -160,7 +199,7 @@ export async function runBrowserProxy(opts: ProxyOptions): Promise<void> {
     }
     const hint = await watch?.after(name, args, redacted, page ?? memory.last);
     const out = truncateResult(shaped, maxChars);
-    return hint ? { ...out, content: [...out.content, { type: "text", text: hint }] } : out;
+    return withHint(out, hint);
   });
   const stdio = new StdioServerTransport();
   const shutdown = async () => {

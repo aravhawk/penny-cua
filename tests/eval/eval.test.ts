@@ -10,6 +10,7 @@ import { createBrowserFactory } from "../../src/browser/env.js";
 import { paths as makePaths, type Paths } from "../../src/config/paths.js";
 import { configSchema } from "../../src/config/schema.js";
 import { buildPrompt } from "../../src/engine/prompt.js";
+import { taskNeedsVision } from "../../src/vision/triggers.js";
 import { AGENT_PRESETS } from "../../src/engine/acp/presets.js";
 import type { BrowserEnvironment } from "../../src/engine/deps.js";
 import { renderPage, TASKS, type EvalTask, type Kind } from "./sites.js";
@@ -18,8 +19,9 @@ import { renderPage, TASKS, type EvalTask, type Kind } from "./sites.js";
  * Twenty scripted tasks against local fake sites, driven through the real browser proxy and the real
  * agent-browser. The agent is a fixed script that plans from snapshots the way the prompt tells a
  * model to, so the numbers measure the harness (batching, snapshot diffs, vision triggers, usage
- * accounting), not model quality. The vision helper is an oracle that names the target from the
- * page: it exercises the trigger, annotate and hint path, and says nothing about GLM's accuracy.
+ * accounting), not model quality. A vision trigger puts a real annotated screenshot in the tool result
+ * (counted at the area/750 tokens an image costs); the script then plays the model reading it by naming
+ * the target from the page, so the numbers say nothing about how accurately DeepSeek reads a screenshot.
  */
 
 const config = configSchema.parse({});
@@ -49,19 +51,21 @@ const refOfName = (text: string, name: string): string => {
   if (!match?.[1]) throw new Error(`no "${name}" in:\n${text}`);
   return "@" + match[1];
 };
-const visionRef = (text: string): string => {
-  const match = /\[vision: (@e\d+)/.exec(text);
-  if (!match?.[1]) throw new Error(`no vision hint in:\n${text}`);
-  return match[1];
-};
+/** The ref a model would read off the numbered screenshot the page result came with. */
+async function visionRef(text: string, target: string | undefined, snapshot: () => Promise<string>): Promise<string> {
+  if (!/\[image \d+x\d+\]/.test(text) || !/\[vision:/.test(text)) throw new Error(`no screenshot with the page result:\n${text}`);
+  const ref = /ref=(e\d+)/.exec((await snapshot()).split("\n").find((l) => target && l.includes(`id:${target}`)) ?? "")?.[1];
+  if (!ref) throw new Error(`no element ${target} on the page`);
+  return "@" + ref;
+}
 
 /** What a model following the browser skill does for each kind of task: one snapshot per page state, then batch. */
-async function solve(task: EvalTask, origin: string, call: Call): Promise<void> {
+async function solve(task: EvalTask, origin: string, call: Call, snapshot: () => Promise<string>): Promise<void> {
   const url = `${origin}/t/${task.id}`;
   await call("agent_browser_open", { url });
   let page = await call("agent_browser_snapshot");
   if (task.kind === "canvas" || (task.kind === "soup" && task.target)) {
-    await call("agent_browser_click", { selector: visionRef(page) });
+    await call("agent_browser_click", { selector: await visionRef(page, task.target, snapshot) });
     return;
   }
   if (task.id === "s-text") {
@@ -109,7 +113,6 @@ describe.skipIf(!hasBrowser)("eval: twenty scripted tasks through the browser pr
   let rpcUrl: string;
   let paths: Paths;
   let env: BrowserEnvironment;
-  let goal: EvalTask | undefined;
   let looks = 0;
   const outcomes: Outcome[] = [];
 
@@ -133,11 +136,9 @@ describe.skipIf(!hasBrowser)("eval: twenty scripted tasks through the browser pr
           const body = JSON.parse(raw) as { text?: string; reason?: string };
           res.setHeader("content-type", "application/json");
           if (req.url !== "/look") return res.end(JSON.stringify({ text: body.text ?? "", ok: true }));
+          if (body.reason === "final submit") return res.end("{}");
           looks += 1;
-          if (body.reason === "final submit") return res.end(JSON.stringify({ text: "OK" }));
-          const line = (await env.driver.snapshot()).split("\n").find((l) => goal?.target && l.includes(`id:${goal.target}`));
-          const ref = /ref=(e\d+)/.exec(line ?? "")?.[1];
-          res.end(JSON.stringify(ref ? { text: `@${ref} is the target` } : {}));
+          res.end(JSON.stringify({ capture: true }));
         })();
       });
     });
@@ -155,32 +156,39 @@ describe.skipIf(!hasBrowser)("eval: twenty scripted tasks through the browser pr
   });
 
   async function runTask(task: EvalTask): Promise<Outcome> {
-    goal = task;
     looks = 0;
     const server = env.mcpServers[0]!;
     const client = new Client({ name: "eval", version: "0" });
-    await client.connect(new StdioClientTransport({ command: server.command, args: server.args, env: { ...server.env } }));
+    await client.connect(new StdioClientTransport({ command: server.command, args: server.args, env: { ...server.env, PENNY_TASK_VISUAL: taskNeedsVision(task.prompt) ? "1" : "" } }));
     const fixed = tokens((await client.listTools()).tools) + tokens(buildPrompt({ spec: { prompt: task.prompt }, limits: { maxSteps: 60, timeoutSec: 900 } }));
     const tally = { turns: 0, resultTokens: 0, inputTokens: 0, usd: 0 };
     let history = 0;
     let previousInput = 0;
     const call: Call = async (name, args = {}) => {
       await new Promise((r) => setTimeout(r, 150));
-      const result = (await client.callTool({ name, arguments: args })) as { content: Array<{ text?: string }> };
-      const text = result.content.map((c) => c.text ?? "").join("\n");
+      const result = (await client.callTool({ name, arguments: args })) as { content: Array<{ type: string; text?: string; data?: string }> };
+      let text = result.content.map((c) => c.text ?? "").join("\n");
+      let imageTokens = 0;
+      for (const part of result.content) {
+        if (part.type !== "image" || !part.data) continue;
+        const png = Buffer.from(part.data, "base64");
+        const [w, h] = [png.readUInt32BE(16), png.readUInt32BE(20)];
+        imageTokens += Math.ceil((w * h) / 750);
+        text += `\n[image ${w}x${h}]`;
+      }
       const input = fixed + history;
       const cached = Math.min(previousInput, input);
       const out = tokens({ name, args }) + 20;
       tally.turns += 1;
-      tally.resultTokens += tokens(text);
+      tally.resultTokens += tokens(text) + imageTokens;
       tally.inputTokens += input;
       tally.usd += ((input - cached) * PRICE.inputPerMTok + cached * (PRICE.cachedPerMTok ?? PRICE.inputPerMTok) + out * PRICE.outputPerMTok) / 1_000_000;
       previousInput = input + out;
-      history += out + tokens(text);
+      history += out + tokens(text) + imageTokens;
       return text;
     };
     try {
-      await solve(task, origin, call);
+      await solve(task, origin, call, () => env.driver.snapshot());
       const title = await call("agent_browser_eval", { script: "document.title" });
       return { task, success: title.includes(task.expectTitle), ...tally, looks };
     } catch (err) {

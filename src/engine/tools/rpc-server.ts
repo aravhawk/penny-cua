@@ -17,12 +17,18 @@ export interface RpcToolInfo {
   inputSchema: Record<string, unknown>;
 }
 
+/** A helper model's answer, or capture: true to have the proxy put a screenshot in front of the agent's own model. */
+export interface LookAnswer {
+  text?: string;
+  capture?: boolean;
+}
+
 interface Registration {
   taskId: string;
   tools: Map<string, ToolDefinition>;
   redactor: Redactor;
   onActions?: (extra: number) => void;
-  onLook?: (reason: string, question: string) => Promise<string | undefined>;
+  onLook?: (reason: string, question: string) => Promise<LookAnswer | undefined>;
   onStuck?: (reason: string) => void;
 }
 
@@ -108,7 +114,7 @@ export class ToolsRpcServer {
   }
 
   /** The daemon's side of the browser proxy's vision rules: answer a look, and hear that the agent is stuck. */
-  setVisionHooks(taskId: string, hooks: { look: (reason: string, question: string) => Promise<string | undefined>; stuck: (reason: string) => void }): void {
+  setVisionHooks(taskId: string, hooks: { look: (reason: string, question: string) => Promise<LookAnswer | undefined>; stuck: (reason: string) => void }): void {
     const reg = this.registration(taskId);
     if (!reg) return;
     reg.onLook = hooks.look;
@@ -176,8 +182,7 @@ export class ToolsRpcServer {
     if (route === "POST /look") {
       const body = await readJsonObject(req, MAX_BODY_BYTES);
       if (typeof body.reason !== "string" || typeof body.question !== "string") return send(res, 400, { error: "reason and question must be strings" });
-      const text = await reg.onLook?.(body.reason.slice(0, 80), body.question.slice(0, 600));
-      return send(res, 200, text ? { text } : {});
+      return send(res, 200, (await reg.onLook?.(body.reason.slice(0, 80), body.question.slice(0, 600))) ?? {});
     }
 
     if (route === "POST /stuck") {

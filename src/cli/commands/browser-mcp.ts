@@ -24,7 +24,7 @@ export function register(program: Command): void {
         maxOutputChars: Number(process.env["PENNY_BROWSER_MAX_CHARS"] ?? 0),
         redact: rpcRedactor(endpoint, token),
         onActions: rpcActions(endpoint, token),
-        ...(process.env["PENNY_VISION"] ? { vision: rpcVision(endpoint, token, Boolean(process.env["PENNY_TASK_VISUAL"])) } : {}),
+        ...(process.env["PENNY_VISION"] ? { vision: rpcVision(endpoint, token, Boolean(process.env["PENNY_TASK_VISUAL"]), Number(process.env["PENNY_VISION_LOW_PX"] ?? 512)) } : {}),
       });
     });
 }

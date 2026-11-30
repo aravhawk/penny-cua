@@ -18,11 +18,12 @@ describe("doctor", () => {
     expect(res[0]?.status).toBe("fail");
     expect(res[0]?.fix).toMatch(/cmd login/);
   });
-  it("shows the pinned model, the vision helper and the escalation model for command-code", () => {
+  it("shows the pinned model, how vision looks and how escalation retries for command-code", () => {
     const res = checkAgent(configSchema.parse({}), () => ({ command: "node", args: ["acp"], model: "deepseek/deepseek-v4.1-flash" }));
     expect(res.find((r) => r.id === "model")?.detail).toContain("deepseek/deepseek-v4.1-flash (pinned");
-    expect(res.find((r) => r.id === "vision")?.detail).toContain("z-ai/glm-5.3-flash");
-    expect(res.find((r) => r.id === "escalation")?.detail).toContain("z-ai/glm-5.3-flash drives 8 steps");
+    expect(res.find((r) => r.id === "model")?.detail).toContain("1017");
+    expect(res.find((r) => r.id === "vision")?.detail).toContain("the agent's own model (deepseek/deepseek-v4.1-flash), a 512px annotated screenshot");
+    expect(res.find((r) => r.id === "escalation")?.detail).toContain("deepseek/deepseek-v4.1-flash at max effort for 8 steps");
   });
   it("requires tokens when a public URL is set", () => {
     const home = mkdtempSync(join(tmpdir(), "doc-"));

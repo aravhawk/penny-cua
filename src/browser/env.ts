@@ -51,6 +51,7 @@ export function createBrowserFactory(config: Config, paths: Paths): BrowserFacto
         PENNY_BROWSER_TOOLS: config.browser.tools,
         PENNY_BROWSER_MAX_CHARS: String(config.browser.maxOutputChars),
         PENNY_VISION: config.vision.enabled && config.vision.maxCalls > 0 ? "1" : "",
+        PENNY_VISION_LOW_PX: String(config.vision.lowPx),
         PENNY_TASK_VISUAL: taskNeedsVision(ctx.spec.prompt) ? "1" : "",
         PENNY_TOOLS_ENDPOINT: ctx.rpc.endpoint,
         PENNY_TOOLS_TOKEN: ctx.rpc.token,

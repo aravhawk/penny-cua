@@ -12,7 +12,7 @@ Chromium through [agent-browser](https://github.com/vercel-labs/agent-browser), 
 
 ## Why
 
-* **Cheap.** The agent reads accessibility snapshots (`@e12 [button] "Checkout"`), not screenshots, and caps on steps, time and spend are enforced by penny-cua, not by the model.
+* **Cheap.** The agent reads accessibility snapshots (`@e12 [button] "Checkout"`); a small annotated screenshot comes only when a page needs one, and caps on steps, time and spend are enforced by penny-cua, not by the model.
 * **Secrets stay out of the model.** The agent asks for `fill_secret(secret_id, field)`; the daemon decrypts the vault entry and types it. Values are scrubbed from everything the agent can read, including what a page echoes back.
 * **It asks instead of getting stuck.** An SMS code, a "tap Yes on your phone" prompt, a captcha it can't solve or a purchase pauses the task with a typed question for you or the calling agent, then resumes where it stopped.
 

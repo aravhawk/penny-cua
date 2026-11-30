@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import type { BrowserDriver } from "../types.js";
+import { BLUR_OFF, BLUR_ON } from "../vision/blur.js";
 import { PennyError } from "../util/errors.js";
 import type { ResolvedBinary } from "./binary.js";
 
@@ -18,8 +19,6 @@ export interface DriverOptions {
   exec?: (tool: string, args: Record<string, unknown>) => Promise<McpCallResult>;
 }
 
-const BLUR_ON = "(() => { const s = document.createElement('style'); s.id = 'penny-blur'; s.textContent = 'input[type=password], [data-penny-secret] { filter: blur(8px) !important; }'; document.head.appendChild(s); })()";
-const BLUR_OFF = "document.getElementById('penny-blur')?.remove()";
 
 /**
  * Drives the same agent-browser session the ACP agent uses, through `agent-browser mcp call <tool> -`.

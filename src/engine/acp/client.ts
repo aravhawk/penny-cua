@@ -91,6 +91,7 @@ export class AcpConnection {
   private suppressUpdates = false;
   /** The model this connection last selected in the current session; the options a session starts with go stale once it switches. */
   private selected: { session: string; model: string } | undefined;
+  private effortNow: { session: string; value: string } | undefined;
   private exitInfo: { code: number | null; signal: NodeJS.Signals | null } | undefined;
   private closing = false;
   private readonly exitedPromise: Promise<void>;
@@ -261,6 +262,26 @@ export class AcpConnection {
       logger.warn("could not select model", { model, error: errorMessage(err) });
       throw new AgentProcessError(`could not select model "${model}" on agent "${agent.name}": ${errorMessage(err)}. A pinned model is never replaced by the agent's default; set agents.${agent.name}.model to one the agent offers (command-code: cmd --list-models).`);
     }
+  }
+
+  /**
+   * Set the session's reasoning effort (the agent's "effort" config option). Returns the effort it replaced,
+   * or undefined when the agent has no such option, does not offer the value, or already runs at it.
+   */
+  async applyEffort(effort: string, configOptions: SessionConfigOption[]): Promise<string | undefined> {
+    const sessionId = this.requireSession();
+    const option = configOptions.find((o) => o.id === "effort" || o.category === "thought_level");
+    if (!option || option.type !== "select") return undefined;
+    const current = this.effortNow?.session === sessionId ? this.effortNow.value : option.currentValue;
+    if (current === effort || !flattenSelectValues(option).includes(effort)) return undefined;
+    try {
+      await this.conn.agent.request(methods.agent.session.setConfigOption, { sessionId, configId: option.id, value: effort });
+    } catch (err) {
+      this.opts.logger.warn("could not set reasoning effort", { effort, error: errorMessage(err) });
+      return undefined;
+    }
+    this.effortNow = { session: sessionId, value: effort };
+    return current;
   }
 
   async prompt(text: string, images: readonly Buffer[] = []): Promise<PromptOutcome> {
