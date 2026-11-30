@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Command } from "commander";
@@ -19,7 +19,7 @@ beforeEach(() => {
 afterEach(() => rmSync(home, { recursive: true, force: true }));
 
 async function run(args: string[], serverCfg: Record<string, unknown> = {}): Promise<string> {
-  const config = configSchema.parse({ server: { port: 8787, ...serverCfg } });
+  const config = configSchema.parse({ server: { port: 8788, ...serverCfg } });
   const program = new Command().exitOverride();
   register(program, { config, paths: paths(home) }, (l) => lines.push(l));
   lines.length = 0;
@@ -41,6 +41,18 @@ describe("penny-cua token", () => {
     const listed = await run(["list"]);
     expect(listed).toContain("hark");
     expect(listed).not.toContain(secret);
+  });
+
+  it("create --out keeps the secret off the terminal and in a private file, and the normal output warns about pasting it", async () => {
+    const file = join(home, "client.txt");
+    const quiet = await run(["create", "kept", "--out", file]);
+    const secret = /pcua_[A-Za-z0-9_-]{43}/.exec(readFileSync(file, "utf8"))?.[0] ?? "";
+    expect(secret).not.toBe("");
+    expect(quiet).not.toContain(secret);
+    expect(quiet).toContain(file);
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(readFileSync(file, "utf8")).toContain("mcp-remote");
+    expect(await run(["create", "shown"])).toContain("never into a chat");
   });
 
   it("applies the configured default TTL and supports --ttl-days 0", async () => {

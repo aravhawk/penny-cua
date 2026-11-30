@@ -35,6 +35,8 @@ The vault is one JSON file, `vault/vault.json` under `$PENNY_CUA_HOME` (default 
 3. The key file for keyfile vaults.
 4. For the CLI only: a hidden prompt (raw-mode TTY, no echo) or one line from piped stdin.
 
+`penny-cua setup` handles a vault under the background service: it can write the passphrase to `service.env` (mode 600, after checking it opens the vault) or switch the vault to a key file, and `penny-cua doctor` reports a service that has no way to open its vault.
+
 The daemon calls `createVault({ file })`, which never prompts: a locked vault fails fast with an error that says which variable to set. Operations unlock lazily; `lock()` zeroes the data key. Decrypted records are never cached: each operation decrypts what it needs and wipes the plaintext buffer. JavaScript strings cannot be wiped, so values still live until garbage collection.
 
 ## Keychain behaviour per OS

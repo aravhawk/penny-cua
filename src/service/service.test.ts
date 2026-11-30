@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { installService, loadServiceEnv, logsCommand, restartService, serviceStatus, uninstallService, type Exec, type ServiceContext } from "./manager.js";
+import { clearHttpState, readHttpState, writeHttpState } from "./http-state.js";
 import { launchdPlist, systemdUnit, type UnitSpec } from "./unit.js";
 
 const spec: UnitSpec = {
@@ -137,6 +138,48 @@ describe("linux service", () => {
     expect(await uninstallService(ctx)).toEqual({ removed: true });
     expect(existsSync(unitFile())).toBe(false);
     expect((await serviceStatus(ctx)).detail).toContain("not installed");
+  });
+
+  describe("the HTTP server", () => {
+    const runDir = (): string => join(home, ".penny-cua", "run");
+
+    it("is reported as down when the daemon says it could not listen, even if something else answers /healthz", async () => {
+      const ctx = context("linux", active);
+      await installService(ctx);
+      writeHttpState(runDir(), { state: "failed", host: "127.0.0.1", port: 8788, error: "port 8788 is already in use by node (pid 812)" });
+      const status = await serviceStatus(ctx);
+      expect(status).toMatchObject({ running: true, healthy: false, httpError: "port 8788 is already in use by node (pid 812)" });
+      expect(status.detail).toContain("not listening");
+      const installed = await installService(ctx);
+      expect(installed).toMatchObject({ running: true, httpError: "port 8788 is already in use by node (pid 812)" });
+    });
+
+    it("is healthy when the daemon reports it is listening", async () => {
+      const ctx = context("linux", active);
+      await installService(ctx);
+      writeHttpState(runDir(), { state: "listening", host: "127.0.0.1", port: 8788 });
+      expect(await serviceStatus(ctx)).toMatchObject({ healthy: true });
+      expect((await serviceStatus(ctx)).httpError).toBeUndefined();
+    });
+
+    it("ignores a report left behind by a process that is gone", async () => {
+      writeHttpState(runDir(), { state: "failed", host: "127.0.0.1", port: 8788, error: "stale" });
+      const file = join(runDir(), "http.json");
+      writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), pid: 2 ** 22 + 12345 }));
+      expect(readHttpState(runDir())).toBeUndefined();
+      const ctx = context("linux", active);
+      await installService(ctx);
+      expect((await serviceStatus(ctx)).httpError).toBeUndefined();
+      clearHttpState(runDir());
+    });
+
+    it("waits for the server to come up after a restart before reporting", async () => {
+      let tries = 0;
+      const ctx = { ...context("linux", active), readyTimeoutMs: 5000, fetch: (async () => (++tries < 3 ? Promise.reject(new Error("refused")) : new Response("{}", { status: 200 }))) as typeof fetch };
+      const result = await installService(ctx);
+      expect(tries).toBe(3);
+      expect(result.httpError).toBeUndefined();
+    });
   });
 
   it("shows how to read the log", () => {

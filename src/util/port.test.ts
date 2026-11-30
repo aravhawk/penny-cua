@@ -1,6 +1,6 @@
 import { createServer } from "node:net";
 import { describe, expect, it } from "vitest";
-import { checkPort, nextFreePort, parsePort } from "./port.js";
+import { checkPort, nextFreePort, parsePort, portHolder } from "./port.js";
 
 describe("parsePort", () => {
   it("takes whole ports from 1 to 65535 only", () => {
@@ -22,5 +22,23 @@ describe("checkPort and nextFreePort", () => {
     } finally {
       holder.close();
     }
+  });
+});
+
+const reply = (stdout: string) => async () => ({ code: 0, stdout, stderr: "" });
+
+describe("portHolder", () => {
+  it("reads the process from ss output", async () => {
+    const holder = await portHolder(8787, reply(`LISTEN 0 511 127.0.0.1:8787 0.0.0.0:* users:(("node",pid=${process.pid},fd=19))\n`));
+    expect(holder).toContain(`(pid ${process.pid})`);
+  });
+
+  it("falls back to lsof", async () => {
+    const exec = async (command: string) => ({ code: 0, stdout: command === "ss" ? "" : `p${process.pid}\ncnode\n`, stderr: "" });
+    expect(await portHolder(8787, exec)).toContain(`(pid ${process.pid})`);
+  });
+
+  it("is undefined when neither tool can tell", async () => {
+    expect(await portHolder(8787, reply(""))).toBeUndefined();
   });
 });

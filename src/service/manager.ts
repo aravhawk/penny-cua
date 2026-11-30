@@ -5,6 +5,7 @@ import { parseEnv } from "node:util";
 import { PennyError } from "../util/errors.js";
 import { runExec, type ExecResult } from "../util/exec.js";
 import { selfCommand } from "../util/self.js";
+import { readHttpState } from "./http-state.js";
 import { LAUNCHD_LABEL, SERVICE_NAME, launchdPlist, systemdUnit, type UnitSpec } from "./unit.js";
 
 export type Exec = (command: string, args: string[]) => Promise<ExecResult>;
@@ -26,6 +27,8 @@ export interface ServiceContext {
   /** Listen address, for the health probe. */
   server: { host: string; port: number };
   fetch?: typeof fetch;
+  /** How long `installService` waits for the HTTP server to come up before reporting. Default 8000. */
+  readyTimeoutMs?: number;
 }
 
 export interface ServiceStatus {
@@ -35,6 +38,8 @@ export interface ServiceStatus {
   enabled: boolean;
   pid?: number;
   healthy?: boolean;
+  /** Why the service runs without its HTTP/MCP server (for example the port is taken); tasks from the CLI still work. */
+  httpError?: string;
   /** Linux: whether the service keeps running with no login session. */
   linger?: boolean;
   unitFile: string;
@@ -44,6 +49,8 @@ export interface ServiceStatus {
 export interface InstallResult {
   unitFile: string;
   running: boolean;
+  /** Set when the service started but its HTTP/MCP server did not. */
+  httpError?: string;
   notes: string[];
 }
 
@@ -118,6 +125,13 @@ async function lingerEnabled(ctx: ServiceContext): Promise<boolean> {
   return res.code === 0 && res.stdout.trim() === "yes";
 }
 
+/** Health of the HTTP listener: the daemon's own report when it wrote one, else a request to /healthz. */
+async function httpHealth(ctx: ServiceContext): Promise<{ healthy: boolean; httpError?: string }> {
+  const state = readHttpState(join(ctx.stateDir, "run"));
+  if (state?.state === "failed") return { healthy: false, httpError: state.error ?? "the HTTP server did not start" };
+  return { healthy: await isHealthy(ctx) };
+}
+
 async function isHealthy(ctx: ServiceContext): Promise<boolean> {
   const host = ctx.server.host === "0.0.0.0" || ctx.server.host === "::" ? "127.0.0.1" : ctx.server.host;
   try {
@@ -156,8 +170,12 @@ export async function installService(ctx: ServiceContext, opts: { headed?: boole
       notes.push(linger.code === 0 ? "Enabled lingering: the service starts at boot and keeps running after you log out." : `The service stops when you log out and does not start at boot until you run: sudo loginctl enable-linger ${ctx.user}`);
     }
   }
-  const status = await serviceStatus(ctx);
-  return { unitFile: file, running: status.running, notes };
+  let status = await serviceStatus(ctx);
+  for (const deadline = Date.now() + (ctx.readyTimeoutMs ?? 8000); status.running && !status.healthy && !status.httpError && Date.now() < deadline; ) {
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    status = await serviceStatus(ctx);
+  }
+  return { unitFile: file, running: status.running, ...(status.httpError ? { httpError: status.httpError } : {}), notes };
 }
 
 export async function uninstallService(ctx: ServiceContext): Promise<{ removed: boolean }> {
@@ -171,6 +189,9 @@ export async function uninstallService(ctx: ServiceContext): Promise<{ removed: 
   return { removed: existed };
 }
 
+const runningDetail = (healthy: boolean, httpError: string | undefined): string =>
+  httpError ? `running, but its HTTP server is not listening: ${httpError}` : healthy ? "running" : "running but not answering health checks yet";
+
 export async function serviceStatus(ctx: ServiceContext): Promise<ServiceStatus> {
   const unitFile = unitPath(ctx);
   const supported = ctx.platform === "linux" || ctx.platform === "darwin";
@@ -183,15 +204,15 @@ export async function serviceStatus(ctx: ServiceContext): Promise<ServiceStatus>
     if (res.code !== 0) return { ...base, detail: "installed but not loaded (penny-cua service install)" };
     const running = /state = running/.test(res.stdout);
     const pid = Number(/\bpid = (\d+)/.exec(res.stdout)?.[1]);
-    const healthy = running ? await isHealthy(ctx) : false;
-    return { ...base, enabled: true, running, ...(pid ? { pid } : {}), healthy, detail: running ? (healthy ? "running" : "running but not answering health checks yet") : "loaded but not running" };
+    const { healthy, httpError } = running ? await httpHealth(ctx) : { healthy: false };
+    return { ...base, enabled: true, running, ...(pid ? { pid } : {}), healthy, ...(httpError ? { httpError } : {}), detail: running ? runningDetail(healthy, httpError) : "loaded but not running" };
   }
 
   const res = await ctx.exec("systemctl", ["--user", "show", SERVICE_NAME, "--property=ActiveState,SubState,MainPID,UnitFileState,NRestarts"]);
   const props = Object.fromEntries(res.stdout.split("\n").map((line) => line.split("=") as [string, string]).filter(([key]) => key));
   const running = props["ActiveState"] === "active";
   const pid = Number(props["MainPID"]);
-  const healthy = running ? await isHealthy(ctx) : false;
+  const { healthy, httpError } = running ? await httpHealth(ctx) : { healthy: false };
   const restarts = Number(props["NRestarts"] ?? 0);
   return {
     ...base,
@@ -199,8 +220,9 @@ export async function serviceStatus(ctx: ServiceContext): Promise<ServiceStatus>
     running,
     ...(pid ? { pid } : {}),
     healthy,
+    ...(httpError ? { httpError } : {}),
     linger: await lingerEnabled(ctx),
-    detail: running ? (healthy ? "running" : "running but not answering health checks yet") : `${props["ActiveState"] ?? "unknown"} (${props["SubState"] ?? "?"})${restarts ? `, restarted ${restarts}x` : ""}`,
+    detail: running ? runningDetail(healthy, httpError) : `${props["ActiveState"] ?? "unknown"} (${props["SubState"] ?? "?"})${restarts ? `, restarted ${restarts}x` : ""}`,
   };
 }
 

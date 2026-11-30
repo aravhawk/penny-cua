@@ -112,7 +112,7 @@ describe("loadConfigLenient", () => {
     writeFileSync(file, JSON.stringify({ defaultAgent: "opencode", server: { port: "abc", publicUrl: "not a url" } }));
     const loaded = loadConfigLenient({ home: dir, file });
     expect(loaded.config.defaultAgent).toBe("opencode");
-    expect(loaded.config.server.port).toBe(8787);
+    expect(loaded.config.server.port).toBe(8788);
     expect(loaded.config.server.publicUrl).toBeUndefined();
     expect(loaded.issues?.map((i) => i.path.join("."))).toEqual(["server.port", "server.publicUrl"]);
   });
@@ -190,7 +190,7 @@ describe("saveConfigValue", () => {
     expect(saveConfigValue(file, ["defaultAgent"], "opencode")).toEqual([]);
     expect(read()).toEqual({ server: { port: "abc" }, defaultAgent: "opencode" });
     expect(saveConfigValue(file, ["server", "port"], undefined)).toEqual([]);
-    expect(loadConfig({ home: dir, file }).config.server.port).toBe(8787);
+    expect(loadConfig({ home: dir, file }).config.server.port).toBe(8788);
   });
 
   it("still refuses a bad value for a key that is already invalid", () => {

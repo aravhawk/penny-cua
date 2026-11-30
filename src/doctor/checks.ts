@@ -1,13 +1,17 @@
 import { spawn, spawnSync } from "node:child_process";
 import { accessSync, constants, existsSync, readFileSync, statSync } from "node:fs";
 import { arch, platform, totalmem } from "node:os";
+import { join } from "node:path";
+import { parseEnv } from "node:util";
 import { chromeVersion, findChrome, resolveAgentBrowser, resolveAgentDesktop } from "../browser/binary.js";
 import { resolveBrowserMode } from "../browser/display.js";
 import { formatIssue, type ConfigIssue } from "../config/load.js";
 import type { Config } from "../config/schema.js";
 import type { Paths } from "../config/paths.js";
 import { detectDesktop } from "../desktop/detect.js";
+import { readHttpState } from "../service/http-state.js";
 import type { ServiceStatus } from "../service/manager.js";
+import { checkPort as probePort, nextFreePort, portHolder, type PortCheck } from "../util/port.js";
 import { readUpdateState } from "../update/state.js";
 import { detectInstall } from "../update/updater.js";
 import { VERSION } from "../version.js";
@@ -218,9 +222,45 @@ export async function checkService(read?: () => Promise<ServiceStatus>): Promise
   if (!s.supported) return [info("service", "Background service", s.detail)];
   if (!s.installed) return [info("service", "Background service", "not installed. `penny-cua service install` keeps penny-cua running in the background and at boot")];
   if (!s.running) return [fail("service", "Background service", s.detail, "penny-cua service logs   (then: penny-cua service restart)")];
+  if (s.httpError) return [fail("service", "Background service", s.detail, "Free the port or set server.port in the config (penny-cua setup picks a free one), then penny-cua service restart. penny-cua run still works meanwhile.")];
   const results = [(s.healthy ? ok : warn)("service", "Background service", `${s.detail}${s.pid ? `, pid ${s.pid}` : ""}`, s.healthy ? undefined : "penny-cua service logs")];
   if (s.linger === false) results.push(warn("linger", "Start at boot", "the service stops at logout and does not start at boot", "sudo loginctl enable-linger $USER"));
   return results;
+}
+
+/** Whether the MCP/HTTP port can be used: held by our own daemon, free, or taken by something else (named when it can be found). */
+export async function checkPort(
+  config: Config,
+  paths: Paths,
+  deps: { available?: (port: number) => Promise<PortCheck>; holder?: typeof portHolder } = {},
+): Promise<CheckResult[]> {
+  const { host, port } = config.server;
+  const state = readHttpState(paths.runDir);
+  if (state?.state === "listening") return [ok("port", "Server port", `${host}:${state.port} (penny-cua, pid ${state.pid})`)];
+  if (state?.state === "failed") return [fail("port", "Server port", state.error ?? `the HTTP server did not start on ${host}:${port}`, "penny-cua setup picks a free port, or set server.port in the config")];
+  const available = deps.available ?? ((p: number) => probePort(p, host));
+  if ((await available(port)).ok) return [ok("port", "Server port", `${host}:${port} is free`)];
+  const holder = await (deps.holder ?? portHolder)(port);
+  const next = await nextFreePort(port + 1, available).catch(() => undefined);
+  return [fail("port", "Server port", `${host}:${port} is already in use${holder ? ` by ${holder}` : ""}`, `Set server.port${next ? ` to ${next}` : ""} in the config (penny-cua setup does it), or stop what holds the port`)];
+}
+
+/** A vault the background service cannot open: every task would warn "Vault is locked" and logins would be unavailable. */
+export function checkVaultForService(paths: Paths, serviceInstalled: boolean, hostPlatform: NodeJS.Platform = platform()): CheckResult[] {
+  if (!serviceInstalled || !existsSync(paths.vaultFile)) return [];
+  let protection: string | undefined;
+  try {
+    protection = (JSON.parse(readFileSync(paths.vaultFile, "utf8")) as { protection?: string }).protection;
+  } catch {
+    return [];
+  }
+  if (protection === "keychain" && hostPlatform !== "darwin") return [warn("vault-service", "Vault and service", "the vault key is in the OS keychain, which a background service on Linux usually cannot reach", "penny-cua setup, or: penny-cua vault passwd --method keyfile")];
+  if (protection !== "passphrase") return [];
+  const envFile = join(paths.home, "service.env");
+  const env = existsSync(envFile) ? parseEnv(readFileSync(envFile, "utf8")) : {};
+  const file = env["PENNY_CUA_VAULT_PASSPHRASE_FILE"];
+  if (env["PENNY_CUA_VAULT_PASSPHRASE"] || (file && existsSync(file))) return [ok("vault-service", "Vault and service", "the service has the vault passphrase (service.env)")];
+  return [fail("vault-service", "Vault and service", "the vault is passphrase-protected and the background service has no passphrase, so it stays locked (tasks warn \"Vault is locked\")", "penny-cua setup offers to store it in service.env (mode 600), or: penny-cua vault passwd --method keyfile, then penny-cua service restart")];
 }
 
 export function checkUpdates(config: Config, paths: Paths): CheckResult[] {
@@ -234,6 +274,9 @@ export function checkUpdates(config: Config, paths: Paths): CheckResult[] {
 }
 
 export async function runDoctor(ctx: DoctorContext, resolveAgent: (name: string) => { command: string; args: string[]; env?: Record<string, string> }): Promise<CheckResult[]> {
+  let status: Promise<ServiceStatus> | undefined;
+  const read = ctx.serviceStatus ? async () => (status ??= ctx.serviceStatus!()) : undefined;
+  const installed = (await read?.().then((s) => s.installed, () => false)) ?? false;
   const results = [
     ...checkRuntime(),
     ...checkState(ctx.paths, ctx.configFile, ctx.configIssues),
@@ -242,8 +285,10 @@ export async function runDoctor(ctx: DoctorContext, resolveAgent: (name: string)
     ...checkDesktop(ctx.config),
     ...checkAgent(ctx.config, resolveAgent),
     ...checkServer(ctx.config, ctx.paths),
+    ...(await checkPort(ctx.config, ctx.paths)),
     ...checkIntegrations(ctx.config),
-    ...(await checkService(ctx.serviceStatus)),
+    ...(await checkService(read)),
+    ...checkVaultForService(ctx.paths, installed),
     ...checkUpdates(ctx.config, ctx.paths),
   ];
   if (ctx.probeAgent) results.push(...(await probeAgent(resolveAgent(ctx.config.defaultAgent))));

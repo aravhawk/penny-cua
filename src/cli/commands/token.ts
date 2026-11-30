@@ -6,6 +6,7 @@ import { AuditLog } from "../../server/auth/audit.js";
 import { PairingStore } from "../../server/auth/pairing.js";
 import { TokenStore, parseScopes, type TokenInfo } from "../../server/auth/tokens.js";
 import { InvalidInputError } from "../../util/errors.js";
+import { writeFileAtomic } from "../../util/fs.js";
 
 export interface TokenCommandContext {
   config: Config;
@@ -64,12 +65,19 @@ export function register(program: Command, ctx: TokenCommandContext, out: (line:
     .description("Create a bearer token (printed once)")
     .option("--scopes <list>", "comma-separated: tasks, vault:read, vault:write, admin", "tasks")
     .option("--ttl-days <n>", "lifetime in days, 0 = never expires", (v) => parseIntOption(v, "--ttl-days"))
-    .action((name: string, opts: { scopes: string; ttlDays?: number }) => {
+    .option("--out <file>", "write the token and client config to this file (mode 600) instead of printing them")
+    .action((name: string, opts: { scopes: string; ttlDays?: number; out?: string }) => {
       const { token: secret, info } = store().create({ name, scopes: parseScopes(opts.scopes), ttlDays: opts.ttlDays });
       out(`Created token "${info.name}" (id ${info.id}, scopes ${info.scopes.join(",")}, expires ${info.expiresAt ?? "never"}).`);
-      out("Copy it now; only its hash is stored and it cannot be shown again:\n");
+      const snippets = clientSnippets(`${serverBaseUrl(ctx.config)}/mcp`, secret);
+      if (opts.out) {
+        writeFileAtomic(opts.out, `${secret}\n\n${snippets}\n`, 0o600);
+        out(`The token and client config are in ${opts.out} (mode 600). Only its hash is stored, so keep that file until the client is set up, then delete it.`);
+        return;
+      }
+      out("Copy it now; only its hash is stored and it cannot be shown again. Treat it like a password: paste it only into the client's settings, never into a chat, issue or log.\n");
       out(`  ${secret}\n`);
-      out(clientSnippets(`${serverBaseUrl(ctx.config)}/mcp`, secret));
+      out(snippets);
     });
 
   token

@@ -23,7 +23,7 @@ Values that hold credentials accept a literal, `{"env": "NAME"}`, or `{"vault": 
 | `browser.humanize` | true | Clicks use a human-like pointer path. |
 | `browser.userAgent`, `viewport`, `locale`, `args`, `proxy`, `display` | | Launch details. |
 | `desktop.enabled` | `auto` | Offer agent-desktop when installed and the platform supports it. |
-| `server.host`, `port` | `127.0.0.1`, 8787 | Bind address. Keep loopback and use a tunnel for remote access. |
+| `server.host`, `port` | `127.0.0.1`, 8788 | Bind address. Keep loopback and use a tunnel for remote access. |
 | `server.publicUrl` | | Public address behind a tunnel; used in OAuth metadata, the Host allow-list and client snippets. Only the origin counts: `cc.example.com/mcp` is stored as `https://cc.example.com`. A bare host means `https://` (`localhost` means `http://`); every URL setting accepts one, and `callbacks.url` keeps its path and query. |
 | `server.trustProxy` | `auto` | Take the client IP from `CF-Connecting-IP` / `X-Forwarded-For`. `auto` trusts them only from a peer on this machine (a local `cloudflared`), `true` from any peer, `false` never. |
 | `server.allowedHosts` | | Extra Host/Origin values accepted. |

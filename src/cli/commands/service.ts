@@ -15,6 +15,7 @@ export function serviceContext(loaded: LoadedConfig): ServiceContext {
 export function describeStatus(s: ServiceStatus): string[] {
   if (!s.installed) return [`Service: ${s.detail}`];
   const lines = [`Service: ${s.detail}${s.pid ? ` (pid ${s.pid})` : ""}`, `  unit: ${s.unitFile}`, `  starts at boot: ${s.enabled ? "yes" : "no"}`];
+  if (s.httpError) lines.push(`  ✘ HTTP/MCP server is down: ${s.httpError}`, "  tasks from the CLI (penny-cua run) and schedules still work");
   if (s.linger !== undefined) lines.push(`  keeps running after logout: ${s.linger ? "yes" : "no (sudo loginctl enable-linger $USER)"}`);
   return lines;
 }
@@ -31,6 +32,7 @@ export function register(program: Command, load: () => LoadedConfig): void {
       console.log(`penny-cua service ${result.running ? "installed and running" : "installed"} (${result.unitFile})`);
       for (const note of result.notes) console.log(`  ${note}`);
       if (!result.running) console.log("  It is not running yet. Check: penny-cua service status");
+      if (result.httpError) console.log(`  ✘ Its HTTP server did not start: ${result.httpError}`);
       console.log("  Logs: penny-cua service logs -f");
     });
 
@@ -49,7 +51,7 @@ export function register(program: Command, load: () => LoadedConfig): void {
     .action(async (o: { json?: boolean }) => {
       const status = await serviceStatus(serviceContext(load()));
       console.log(o.json ? JSON.stringify(status, null, 2) : describeStatus(status).join("\n"));
-      if (status.installed && !status.running) process.exitCode = 3;
+      if (status.installed && (!status.running || status.httpError)) process.exitCode = 3;
     });
 
   service
