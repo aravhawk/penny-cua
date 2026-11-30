@@ -82,7 +82,7 @@ export function defaultServiceContext(opts: { stateDir: string; server: { host: 
   const self = selfCommand();
   const cli = self.args.at(-1) ?? "";
   if (!cli.endsWith("main.js")) {
-    throw new PennyError("The service needs the built CLI, but penny-cua is running from source", "service_unbuilt", 400, "Run npm run build, then start penny-cua from dist (npm link, or node dist/cli/main.js).");
+    throw new PennyError("The service needs the built CLI, but penny-cua is running from source", "service_unbuilt", 400, "Run pnpm build, then start penny-cua from dist (pnpm link --global, or node dist/cli/main.js).");
   }
   const uid = process.getuid?.() ?? 0;
   const env = userBusEnv(uid);

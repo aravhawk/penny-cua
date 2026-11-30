@@ -17,7 +17,27 @@ let root: string;
 let paths: Paths;
 let calls: string[][];
 
+const REPO = "https://github.com/aravhawk/penny-cua";
+
+interface Attest {
+  name?: string;
+  version?: string;
+  repository?: string;
+  path?: string;
+  digest?: string;
+}
+
+const attestation = (a: Attest = {}) => {
+  const statement = {
+    subject: [{ name: `pkg:npm/${a.name ?? "penny-cua"}@${a.version ?? "1.1.0"}`, digest: { sha512: Buffer.from((a.digest ?? integrity(TARBALL)).slice(7), "base64").toString("hex") } }],
+    predicate: { buildDefinition: { externalParameters: { workflow: { repository: a.repository ?? REPO, path: a.path ?? ".github/workflows/publish.yml" } } } },
+  };
+  return { attestations: [{ predicateType: "https://slsa.dev/provenance/v1", bundle: { dsseEnvelope: { payload: Buffer.from(JSON.stringify(statement)).toString("base64") } } }] };
+};
+
 interface Behaviour {
+  /** What the registry attests; null means the release has no attestation. */
+  attest?: Attest | null;
   registryIntegrity?: string;
   audit?: { code: number; stdout: string };
   tags?: Record<string, string>;
@@ -29,6 +49,7 @@ function fakeNpm(b: Behaviour = {}): Run {
     calls.push(args);
     const ok = (stdout: string) => ({ code: 0, stdout, stderr: "" });
     if (args[0] === "view" && args[2] === "dist-tags") return ok(JSON.stringify(b.tags ?? { latest: "1.1.0", next: "1.2.0-rc.1" }));
+    if (args[0] === "view" && args[2] === "dist.attestations.url") return ok(b.attest === null ? "" : JSON.stringify("https://registry.example/att"));
     if (args[0] === "view") return ok(JSON.stringify(b.registryIntegrity ?? integrity(TARBALL)));
     if (args[0] === "pack") {
       writeFileSync(join(args[3] as string, "penny-cua-1.1.0.tgz"), TARBALL);
@@ -50,7 +71,16 @@ function fakeNpm(b: Behaviour = {}): Run {
 }
 
 const settings: UpdateSettings = { channel: "stable", verify: "auto" };
-const installer = (b: Behaviour = {}, over: Partial<UpdateSettings> = {}) => npmInstaller({ root, current: "1.0.0", workDir: join(dir, "work"), run: fakeNpm(b), settings: { ...settings, ...over } });
+const installer = (b: Behaviour = {}, over: Partial<UpdateSettings> = {}) =>
+  npmInstaller({
+    root,
+    current: "1.0.0",
+    workDir: join(dir, "work"),
+    run: fakeNpm(b),
+    settings: { ...settings, ...over },
+    repository: REPO,
+    fetch: async () => Response.json(attestation(b.attest ?? {})),
+  });
 const idle = async (): Promise<boolean> => true;
 
 beforeEach(() => {
@@ -119,6 +149,32 @@ describe("npm installs", () => {
     expect(outcome.message).toContain("signature");
     expect(calls.some((c) => c.includes("-g"))).toBe(false);
     expect(existsSync(join(dir, "work", "npm-1.1.0"))).toBe(false);
+  });
+
+  it("refuses a release without a provenance attestation, whatever update.verify says", async () => {
+    for (const verify of ["auto", "require"] as const) {
+      const outcome = await runUpdate(installer({ attest: null }, { verify }), paths, { idle });
+      expect(outcome.status).toBe("failed");
+      expect(outcome.message).toContain("no provenance attestation");
+    }
+    expect(calls.some((c) => c.includes("-g"))).toBe(false);
+  });
+
+  it("refuses a release that is not this package, this version, this repository or this workflow", async () => {
+    const cases: Array<[Attest, RegExp]> = [
+      [{ name: "@evil/penny-cua" }, /does not match the published tarball of pkg:npm\/penny-cua@1\.1\.0/],
+      [{ name: "penny-cua-fork" }, /does not match the published tarball/],
+      [{ version: "1.0.0" }, /does not match the published tarball/],
+      [{ digest: integrity("another tarball") }, /does not match the published tarball/],
+      [{ repository: "https://github.com/evil/penny-cua" }, /built from https:\/\/github\.com\/evil\/penny-cua, expected https:\/\/github\.com\/aravhawk\/penny-cua/],
+      [{ path: ".github/workflows/other.yml" }, /built by \.github\/workflows\/other\.yml, expected \.github\/workflows\/publish\.yml/],
+    ];
+    for (const [attest, message] of cases) {
+      const outcome = await runUpdate(installer({ attest }), paths, { idle });
+      expect(outcome.status).toBe("failed");
+      expect(outcome.message).toMatch(message);
+    }
+    expect(calls.some((c) => c.includes("-g"))).toBe(false);
   });
 
   it("tolerates an audit failure that is not about penny-cua, unless verification is required", async () => {

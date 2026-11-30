@@ -33,6 +33,12 @@ export function detectInstall(entry: string = fileURLToPath(import.meta.url)): I
   return { kind: "unknown", root, version };
 }
 
+/** The repository URL of the installed package, as written in its package.json. */
+function repositoryOf(root: string): string {
+  const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { repository?: { url?: string } };
+  return (pkg.repository?.url ?? "").replace(/^git\+/, "").replace(/\.git$/, "");
+}
+
 export function updateSettings(config: Config): UpdateSettings {
   const { channel, pin, verify } = config.update;
   return { channel, verify, ...(pin ? { pin } : {}) };
@@ -43,7 +49,7 @@ export function createInstaller(config: Config, paths: Paths, opts: { install?: 
   const run = opts.run ?? runExec;
   const settings = updateSettings(config);
   if (install.kind === "git") return gitInstaller({ root: install.root, current: install.version, run, settings });
-  if (install.kind === "npm") return npmInstaller({ root: install.root, current: install.version, workDir: join(paths.home, "update"), run, settings });
+  if (install.kind === "npm") return npmInstaller({ root: install.root, current: install.version, workDir: join(paths.home, "update"), run, settings, repository: repositoryOf(install.root) });
   return undefined;
 }
 

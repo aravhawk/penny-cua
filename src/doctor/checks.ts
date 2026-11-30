@@ -294,12 +294,13 @@ export async function checkPayments(config: Config, paths: Paths, link: LinkCli 
   }
 }
 
-export function checkUpdates(config: Config, paths: Paths): CheckResult[] {
+export function checkUpdates(config: Config, paths: Paths, pnpmFound: () => boolean = () => spawnSync("pnpm", ["--version"], { encoding: "utf8" }).status === 0): CheckResult[] {
   const install = detectInstall();
   if (install.kind === "unknown") return [info("updates", "Updates", `penny-cua ${install.version} cannot update itself (not a git checkout or a global npm install)`)];
   const state = readUpdateState(paths.home);
   const mode = !config.autoUpdate ? "automatic updates off" : config.update.pin ? `pinned to ${config.update.pin}` : `automatic updates, ${config.update.channel} channel`;
   const results = [info("updates", "Updates", `${install.version} (${install.kind} install, ${mode})${state.lastCheck ? `; last check: ${state.lastCheck.message}` : ""}`)];
+  if (install.kind === "git" && !pnpmFound()) results.push(warn("update-pnpm", "Updates", "this is a from-source install and pnpm was not found, which source updates need", "corepack enable"));
   if (state.pending) results.push(warn("update-pending", "Update", `${state.pending.record.to} was installed and has not yet run for a minute without failing (start ${state.pending.attempts})`, "penny-cua update --rollback if it keeps failing"));
   return results;
 }
