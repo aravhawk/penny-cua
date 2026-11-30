@@ -6,21 +6,23 @@ import { runSetup, type Prompter, type SetupSteps } from "./setup.js";
 const fail = (title: string, fix?: string): CheckResult => ({ id: title, title, status: "fail", detail: "missing", ...(fix ? { fix } : {}) });
 const pass: CheckResult = { id: "ok", title: "ok", status: "pass", detail: "fine" };
 
-function steps(over: Partial<SetupSteps> = {}, answers: { confirm?: boolean[]; agent?: string; text?: Record<string, string[]>; choose?: Record<string, string>; secrets?: string[] } = {}): { steps: SetupSteps; said: string[]; saved: string[]; actions: string[]; written: Array<{ path: string[]; text: string | undefined }> } {
+function steps(over: Partial<SetupSteps> = {}, answers: { confirm?: boolean[]; agent?: string; text?: Record<string, string[]>; choose?: Record<string, string>; secrets?: Array<string | undefined> } = {}): { steps: SetupSteps; asked: string[]; said: string[]; saved: string[]; actions: string[]; written: Array<{ path: string[]; text: string | undefined }> } {
   const said: string[] = [];
   const saved: string[] = [];
   const actions: string[] = [];
   const confirms = [...(answers.confirm ?? [true, false, true])];
   const written: Array<{ path: string[]; text: string | undefined }> = [];
-  const secrets = [...(answers.secrets ?? [])];
+  const secrets: Array<string | undefined> = [...(answers.secrets ?? [])];
+  const asked: string[] = [];
   const texts = Object.fromEntries(Object.entries(answers.text ?? {}).map(([k, v]) => [k, [...v]]));
   const prompt: Prompter = {
     confirm: async () => confirms.shift() ?? false,
     choose: async (q, _options, fallback) => Object.entries(answers.choose ?? {}).find(([k]) => q.includes(k))?.[1] ?? answers.agent ?? fallback,
-    secret: async () => secrets.shift() ?? "",
+    secret: async (q) => (asked.push(q), secrets.shift()),
     text: async (q, fallback) => Object.entries(texts).find(([k]) => q.includes(k))?.[1].shift() ?? fallback,
   };
   return {
+    asked,
     said,
     saved,
     actions,
@@ -38,7 +40,7 @@ function steps(over: Partial<SetupSteps> = {}, answers: { confirm?: boolean[]; a
       savedAgent: () => undefined,
       saveAgent: (a) => saved.push(a),
       vault: async () => ({ initialized: false }),
-      createVault: async () => (actions.push("vault"), true),
+      createVault: async () => (actions.push("vault"), { created: true }),
       paymentsConnected: async () => false,
       setupPayments: async () => (actions.push("payments"), { status: "connected" }),
       serviceEnvFile: "/home/pi/.penny-cua/service.env",
@@ -318,9 +320,46 @@ describe("runSetup", () => {
 
     it("reads the protection of a vault that setup has just created", async () => {
       let created = false;
-      const t = steps({ vault: async () => (created ? { initialized: true, protection: "passphrase" } : { initialized: false }), createVault: async () => ((created = true), true) }, { confirm: [true, false, true], secrets: ["right-pass"] });
+      const t = steps({ vault: async () => (created ? { initialized: true, protection: "passphrase" } : { initialized: false }), createVault: async () => ((created = true), { created: true }) }, { confirm: [true, false, true], secrets: ["right-pass"] });
       const result = await runSetup(t.steps);
       expect(result.vaultUnlock).toBe("service.env");
+    });
+
+    it("reuses the passphrase chosen while creating the vault instead of asking again", async () => {
+      let created = false;
+      const t = steps({ vault: async () => (created ? { initialized: true, protection: "passphrase" } : { initialized: false }), createVault: async () => ((created = true), { created: true, passphrase: "right-pass" }) }, { confirm: [true, false, true] });
+      const result = await runSetup(t.steps);
+      expect(result.vaultUnlock).toBe("service.env");
+      expect(t.asked).toEqual([]);
+      expect(t.actions).toEqual(["env:right-pass", "service"]);
+    });
+
+    it("tells the person up front that the service will need the vault unlocked", async () => {
+      const t = steps();
+      await runSetup(t.steps);
+      expect(t.said.join("\n")).toContain("will need this vault unlocked");
+    });
+
+    it("asks again when the passphrase is left empty, instead of skipping", async () => {
+      const t = steps(passphrase, { ...service, secrets: ["", "", "right-pass"] });
+      const result = await runSetup(t.steps);
+      expect(result.vaultUnlock).toBe("service.env");
+      expect(t.asked).toHaveLength(3);
+      expect(t.actions).toEqual(["env:right-pass", "service"]);
+    });
+
+    it("leaves the vault locked when the person types skip", async () => {
+      const t = steps(passphrase, { ...service, secrets: ["", "skip"] });
+      const result = await runSetup(t.steps);
+      expect(result.vaultUnlock).toBe("locked");
+      expect(t.actions).toEqual(["service"]);
+    });
+
+    it("leaves the vault locked on Ctrl-C", async () => {
+      const t = steps(passphrase, { ...service, secrets: [undefined] });
+      const result = await runSetup(t.steps);
+      expect(result).toMatchObject({ vaultUnlock: "locked", service: "installed" });
+      expect(t.said.join("\n")).toContain("stays locked for the service");
     });
   });
 
