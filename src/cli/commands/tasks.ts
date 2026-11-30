@@ -96,7 +96,7 @@ export function register(program: Command, ctx: TasksCommandContext): void {
     .action((id: string, opts: { json?: boolean }) => {
       const task = requireTask(store().store, id);
       if (opts.json) return console.log(JSON.stringify(withoutSecret(task), null, 2));
-      console.log(`${task.id}  ${task.status}  agent=${task.agent}  cost=$${task.usage.costUsd.toFixed(4)} (${task.usage.costSource})  steps=${task.usage.steps}  turns=${task.usage.turns}  actions=${task.usage.actions}`);
+      console.log(`${task.id}  ${task.status}  agent=${task.agent}  cost=$${task.usage.costUsd.toFixed(4)} (${task.usage.costSource})  steps=${task.usage.steps}  turns=${task.usage.turns}  actions=${task.usage.actions}  vision=${task.usage.visionCalls}  escalations=${task.usage.escalations}  models=${Object.entries(task.usage.models).map(([m, n]) => `${m}:${n}`).join(",") || "-"}`);
       console.log(`prompt:   ${task.spec.prompt}`);
       if (task.lastActivity) console.log(`activity: ${task.lastActivity}`);
       if (task.pendingQuestion) console.log(`QUESTION [${task.pendingQuestion.id}] (${task.pendingQuestion.kind}): ${task.pendingQuestion.prompt}`);

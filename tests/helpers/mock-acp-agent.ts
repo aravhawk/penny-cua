@@ -20,6 +20,7 @@ export type MockAction =
   | { say: string }
   | { think: string }
   | { call: string; args?: Record<string, unknown>; title?: string }
+  | { rpc: { path: string; body: Record<string, unknown> } }
   | { usage: { used: number; size?: number; cost?: number } }
   | { permission: { kind: string; title: string; locations?: string[] } }
   | { responseUsage: { inputTokens: number; outputTokens: number; cachedReadTokens?: number }; meta?: boolean }
@@ -31,7 +32,7 @@ export type MockAction =
 
 export interface MockScript {
   turns: MockAction[][];
-  caps?: { loadSession?: boolean; resume?: boolean; auth?: "required" | "listed" | "none"; configModel?: boolean };
+  caps?: { loadSession?: boolean; resume?: boolean; auth?: "required" | "listed" | "none"; configModel?: boolean; models?: string[] };
   /** JSON-lines file recording what the agent received (prompts, permission outcomes, model changes...). */
   logFile?: string;
 }
@@ -85,6 +86,8 @@ async function main(): Promise<void> {
   let authenticated = caps.auth !== "required";
   let cancel: AbortController | undefined;
   let sessionId = "";
+  let currentModel = caps.models?.[0] ?? "default";
+  let pennyRpc: { endpoint: string; token: string } | undefined;
 
   const connectMcp = async (servers: McpServer[]): Promise<void> => {
     for (const server of servers) {
@@ -107,13 +110,19 @@ async function main(): Promise<void> {
     });
 
   const configOptions = (): unknown[] =>
-    caps.configModel
+    caps.models
+      ? [{ id: "model", name: "Model", category: "model", type: "select", currentValue: currentModel, options: caps.models.map((value) => ({ value, name: value })) }]
+      : caps.configModel
       ? [{ id: "model", name: "Model", category: "model", type: "select", currentValue: "default", options: [{ value: "default", name: "Default" }, { value: "mock-fast", name: "Fast" }] }]
       : [];
 
   const runAction = async (action: MockAction, client: AgentContext, signal: AbortSignal, meta: { usage?: Record<string, unknown>; metaOnly?: boolean }): Promise<StopReason | undefined> => {
     const update = (u: Record<string, unknown>): Promise<void> => client.notify(methods.client.session.update, { sessionId, update: u as never });
-    if ("say" in action) await update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: action.say } });
+    if ("rpc" in action) {
+      if (!pennyRpc) return undefined;
+      const res = await fetch(new URL(action.rpc.path, pennyRpc.endpoint), { method: "POST", headers: { authorization: `Bearer ${pennyRpc.token}`, "content-type": "application/json" }, body: JSON.stringify(action.rpc.body) });
+      log({ type: "rpc", path: action.rpc.path, status: res.status, body: await res.text() });
+    } else if ("say" in action) await update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: action.say } });
     else if ("think" in action) await update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: action.think } });
     else if ("usage" in action) {
       const { used, size, cost } = action.usage;
@@ -183,6 +192,8 @@ async function main(): Promise<void> {
       if (!authenticated) throw RequestError.authRequired();
       sessionId = `mock-session-${Math.random().toString(36).slice(2, 8)}`;
       log({ type: "session/new", cwd: params.cwd, servers: params.mcpServers.map((s) => s.name) });
+      const penny = params.mcpServers.find((s) => s.name === "penny");
+      if (penny && "env" in penny) pennyRpc = { endpoint: penny.env.find((e) => e.name === "PENNY_TOOLS_ENDPOINT")?.value ?? "", token: penny.env.find((e) => e.name === "PENNY_TOOLS_TOKEN")?.value ?? "" };
       await connectMcp(params.mcpServers);
       return { sessionId, configOptions: configOptions() as never };
     })
@@ -200,12 +211,17 @@ async function main(): Promise<void> {
       return {};
     })
     .onRequest(methods.agent.session.setConfigOption, ({ params }) => {
-      log({ type: "setConfigOption", configId: params.configId, value: (params as { value?: unknown }).value });
+      const value = (params as { value?: unknown }).value;
+      log({ type: "setConfigOption", configId: params.configId, value });
+      if (caps.models) {
+        if (typeof value !== "string" || !caps.models.includes(value)) throw new RequestError(-32602, `Unknown model: ${String(value)}`);
+        currentModel = value;
+      }
       return { configOptions: configOptions() as never };
     })
     .onRequest(methods.agent.session.prompt, async ({ params, client }) => {
       const text = params.prompt.map((b) => (b.type === "text" ? b.text : "")).join("\n");
-      log({ type: "prompt", turn, text });
+      log({ type: "prompt", turn, text, model: currentModel, images: params.prompt.filter((b) => b.type === "image").length });
       cancel = new AbortController();
       const actions = script.turns[turn] ?? [{ say: "done" }];
       turn += 1;

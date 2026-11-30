@@ -22,6 +22,8 @@ interface Registration {
   tools: Map<string, ToolDefinition>;
   redactor: Redactor;
   onActions?: (extra: number) => void;
+  onLook?: (reason: string, question: string) => Promise<string | undefined>;
+  onStuck?: (reason: string) => void;
 }
 
 /** Validation keywords the agent does not need to see; the daemon enforces them with zod on every call. */
@@ -55,7 +57,7 @@ function errorResult(text: string): ToolResult {
  * task has its own random token (stored hashed), rejects requests carrying an Origin header or a
  * non-loopback Host (DNS rebinding), and redacts every tool result before it leaves the process.
  *
- * Routes: `GET /tools`, `POST /call {name, arguments}`, `POST /redact {text}`, `POST /actions {extra}`.
+ * Routes: `GET /tools`, `POST /call {name, arguments}`, `POST /redact {text}`, `POST /actions {extra}`, `POST /look {reason, question}`, `POST /stuck {reason}`.
  */
 export class ToolsRpcServer {
   private server: Server | undefined;
@@ -103,6 +105,14 @@ export class ToolsRpcServer {
   setActionListener(taskId: string, listener: (extra: number) => void): void {
     const reg = this.registration(taskId);
     if (reg) reg.onActions = listener;
+  }
+
+  /** The daemon's side of the browser proxy's vision rules: answer a look, and hear that the agent is stuck. */
+  setVisionHooks(taskId: string, hooks: { look: (reason: string, question: string) => Promise<string | undefined>; stuck: (reason: string) => void }): void {
+    const reg = this.registration(taskId);
+    if (!reg) return;
+    reg.onLook = hooks.look;
+    reg.onStuck = hooks.stuck;
   }
 
   setTools(taskId: string, tools: ToolDefinition[]): void {
@@ -160,6 +170,20 @@ export class ToolsRpcServer {
       const body = await readJsonObject(req, MAX_BODY_BYTES);
       if (typeof body.extra !== "number" || !Number.isFinite(body.extra)) return send(res, 400, { error: "extra must be a number" });
       reg.onActions?.(Math.min(Math.max(0, Math.trunc(body.extra)), 1000));
+      return send(res, 200, { ok: true });
+    }
+
+    if (route === "POST /look") {
+      const body = await readJsonObject(req, MAX_BODY_BYTES);
+      if (typeof body.reason !== "string" || typeof body.question !== "string") return send(res, 400, { error: "reason and question must be strings" });
+      const text = await reg.onLook?.(body.reason.slice(0, 80), body.question.slice(0, 600));
+      return send(res, 200, text ? { text } : {});
+    }
+
+    if (route === "POST /stuck") {
+      const body = await readJsonObject(req, MAX_BODY_BYTES);
+      if (typeof body.reason !== "string") return send(res, 400, { error: "reason must be a string" });
+      reg.onStuck?.(body.reason.slice(0, 80));
       return send(res, 200, { ok: true });
     }
 

@@ -55,7 +55,9 @@ function formatUsage(task: Task): string {
   const u = task.usage;
   const cost = u.costSource === "unknown" ? "cost unknown" : `$${u.costUsd.toFixed(4)}${u.costSource === "estimated" ? " (estimated)" : ""}`;
   const turns = u.turns ? `, ${u.turns} turns, ${(u.actions / u.turns).toFixed(1)} actions/turn` : "";
-  return `${u.totalTokens.toLocaleString()} tokens, ${u.steps} steps${turns}, ${cost}`;
+  const models = Object.entries(u.models).map(([name, steps]) => `${name} ${steps}`).join(", ");
+  const extras = [models && `models: ${models}`, u.visionCalls ? `${u.visionCalls} vision calls` : "", u.escalations ? `${u.escalations} escalations` : ""].filter(Boolean).join("; ");
+  return `${u.totalTokens.toLocaleString()} tokens, ${u.steps} steps${turns}, ${cost}${extras ? `\n  ${extras}` : ""}`;
 }
 
 async function askOnTty(q: Question): Promise<string> {

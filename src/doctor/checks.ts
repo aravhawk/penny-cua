@@ -129,12 +129,19 @@ function checkState(paths: Paths, configFile?: string, configIssues: ConfigIssue
   return results;
 }
 
-export function checkAgent(config: Config, resolve: (name: string) => { command: string; args: string[] }): CheckResult[] {
+export function checkAgent(config: Config, resolve: (name: string) => { command: string; args: string[]; model?: string }): CheckResult[] {
   const name = config.defaultAgent;
   const agent = resolve(name);
   const hasCmd = agent.command === "npx" || spawnSync("which", [agent.command], { encoding: "utf8" }).status === 0;
   if (!hasCmd) return [fail("agent", `ACP agent (${name})`, `"${agent.command}" not found on PATH`, name === "command-code" ? "npm i -g command-code && cmd login" : "Install the agent CLI or change defaultAgent / agents.<name>.command in config.")];
-  return [ok("agent", `ACP agent (${name})`, `${agent.command} ${agent.args.join(" ")}`.trim())];
+  const results = [ok("agent", `ACP agent (${name})`, `${agent.command} ${agent.args.join(" ")}`.trim()), ok("model", "Model", agent.model ? `${agent.model} (pinned: a task fails rather than run on another model)` : "the agent's own default")];
+  if (name !== "command-code") return results;
+  const { vision, escalation } = config;
+  results.push(
+    info("vision", "Vision helper", vision.enabled && vision.maxCalls > 0 ? `${vision.model}, at most ${vision.maxCalls} calls per task, only on rule triggers` : "off"),
+    info("escalation", "Escalation", escalation.enabled && escalation.maxPerTask > 0 ? `${escalation.model} drives ${escalation.steps} steps when stuck, at most ${escalation.maxPerTask} times` : "off"),
+  );
+  return results;
 }
 
 /** Minimal JSON-RPC handshake against the agent: initialize, then session/new to prove authentication works. */

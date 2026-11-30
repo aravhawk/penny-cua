@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { extname, join } from "node:path";
-import type { SessionUpdate } from "@agentclientprotocol/sdk";
+import type { SessionConfigOption, SessionUpdate } from "@agentclientprotocol/sdk";
 import type { Config } from "../config/schema.js";
 import {
   EMPTY_USAGE,
@@ -19,6 +19,7 @@ import {
 import { errorMessage } from "../util/errors.js";
 import type { Logger } from "../util/logger.js";
 import { AcpConnection, AgentProcessError } from "./acp/client.js";
+import { VisionHelper } from "../vision/helper.js";
 import { resolveAgentConfig } from "./acp/presets.js";
 import { UsageMeter } from "./acp/usage.js";
 import type { BrowserEnvironment, EngineDeps } from "./deps.js";
@@ -69,6 +70,10 @@ const MIME_BY_EXT: Record<string, string> = {
 const CHUNK_FLUSH_MS = 1000;
 const MAX_EVENT_TEXT = 8000;
 const FINISH_GRACE_MS = 2500;
+const STUCK_PROMPT = (reason: string): string =>
+  `Your last approach is stuck (${reason}). Continue the same task from the current page: take one fresh snapshot, try a different element or a direct URL, and do not repeat the failing action.`;
+const HAND_BACK_PROMPT = "Continue the task from the current page. Take one fresh snapshot first.";
+
 const NUDGE = "You stopped without calling finish_task. Call finish_task now with outcome, summary and data (if the task asked for data). Do not browse any further.";
 
 /** What agents print when their plan's usage or rate limit stops them (Claude Code, Command Code, Codex, Gemini CLI). */
@@ -98,6 +103,9 @@ function addUsage(base: Usage, extra: Usage): Usage {
     toolCalls: base.toolCalls + extra.toolCalls,
     turns: (base.turns ?? 0) + extra.turns,
     actions: (base.actions ?? 0) + extra.actions,
+    models: Object.entries(extra.models).reduce((all, [name, count]) => ({ ...all, [name]: (all[name] ?? 0) + count }), { ...base.models }),
+    visionCalls: (base.visionCalls ?? 0) + extra.visionCalls,
+    escalations: (base.escalations ?? 0) + extra.escalations,
   };
 }
 
@@ -134,6 +142,16 @@ export class TaskRun {
   private lastAgentMessage = "";
   private readonly toolInfo = new Map<string, { title: string; kind?: string; status?: string }>();
   private warnedNoUsage = false;
+  private agentName = "";
+  private taskDir = "";
+  private configOptions: SessionConfigOption[] = [];
+  private baseModel: string | undefined;
+  private currentModel: string | undefined;
+  private escalatedUntilStep: number | undefined;
+  private switchPlan: { model: string | undefined; prompt: string; escalate: boolean } | undefined;
+  private escalationsUsed = 0;
+  private vision: VisionHelper | undefined;
+  private visionAsked = 0;
 
   constructor(
     private readonly host: RunHost,
@@ -235,6 +253,9 @@ export class TaskRun {
     const taskDir = store.ensureDirs(this.taskId);
     const agent = resolveAgentConfig(this.config, task.agent);
     const token = rpc.issueToken(this.taskId, this.redactor);
+    this.agentName = agent.name;
+    this.taskDir = taskDir;
+    rpc.setVisionHooks(this.taskId, { look: (reason, question) => this.look(reason, question), stuck: (reason) => this.onStuck(reason) });
     rpc.setActionListener(this.taskId, (extra) => {
       this.meter.addActions(extra);
       this.host.update(this.taskId, (t) => {
@@ -297,7 +318,9 @@ export class TaskRun {
     this.host.update(this.taskId, (t) => {
       t.sessionId = session.sessionId;
     });
-    await conn.applyModel(task.spec.model ?? agent.model, session.configOptions);
+    this.configOptions = session.configOptions;
+    this.baseModel = this.currentModel = task.spec.model ?? agent.model;
+    await conn.applyModel(this.baseModel, session.configOptions);
     if (this.ended || this.interrupted) return;
 
     this.armDeadline();
@@ -320,6 +343,12 @@ export class TaskRun {
     for (;;) {
       const stop = await this.runTurn(conn, prompt);
       if (this.ended || this.finished || this.interrupted) return;
+      if (this.switchPlan) {
+        prompt = await this.switchModel(conn, this.switchPlan);
+        this.switchPlan = undefined;
+        continue;
+      }
+      if (stop === "end_turn" && this.escalatedUntilStep !== undefined) await this.switchModel(conn, { model: this.baseModel, prompt: HAND_BACK_PROMPT, escalate: false });
       const notice = usageLimitNotice(this.lastAgentMessage);
       if (notice) {
         this.ended = { status: "failed", error: limitError(notice) };
@@ -338,6 +367,62 @@ export class TaskRun {
       nudged = true;
       this.host.emit(this.taskId, { type: "log", level: "info", text: "agent ended its turn without finish_task; asking it to finish" });
       prompt = NUDGE;
+    }
+  }
+
+  /** Stop the current prompt so the next one can run under another model; the session and its history carry over. */
+  private requestSwitch(plan: NonNullable<TaskRun["switchPlan"]>): void {
+    this.switchPlan = plan;
+    void this.conn?.cancel();
+  }
+
+  private onStuck(reason: string): void {
+    const cfg = this.config.escalation;
+    if (!cfg.enabled || this.agentName !== cfg.agent || this.escalatedUntilStep !== undefined || this.switchPlan || this.escalationsUsed >= cfg.maxPerTask) return;
+    this.requestSwitch({ model: cfg.model, prompt: STUCK_PROMPT(reason), escalate: true });
+  }
+
+  private async switchModel(conn: AcpConnection, plan: NonNullable<TaskRun["switchPlan"]>): Promise<string> {
+    const note = plan.escalate ? `stuck: ${this.config.escalation.model} drives for ${this.config.escalation.steps} steps` : "back to the main model";
+    try {
+      await conn.applyModel(plan.model, this.configOptions);
+      this.currentModel = plan.model;
+      if (plan.escalate) {
+        this.escalationsUsed += 1;
+        this.meter.escalated();
+        this.escalatedUntilStep = this.meter.usage.steps + this.config.escalation.steps;
+      } else this.escalatedUntilStep = undefined;
+      this.host.emit(this.taskId, { type: "log", level: "info", text: `model switch (${note})` });
+    } catch (err) {
+      this.escalatedUntilStep = undefined;
+      this.host.emit(this.taskId, { type: "log", level: "warn", text: `model switch failed, staying on ${this.currentModel ?? "the agent default"}: ${errorMessage(err)}` });
+    }
+    return plan.prompt;
+  }
+
+  /** Answer the browser proxy's look: an annotated, blurred screenshot put to the vision helper. */
+  private async look(reason: string, question: string): Promise<string | undefined> {
+    const cfg = this.config.vision;
+    if (!cfg.enabled || !this.env || this.ended || this.finished || this.visionAsked >= cfg.maxCalls) return undefined;
+    this.visionAsked += 1;
+    try {
+      const png = await this.env.driver.screenshot({ annotate: true });
+      this.vision ??= new VisionHelper({
+        agent: resolveAgentConfig(this.config, cfg.agent),
+        model: cfg.model,
+        cwd: this.taskDir,
+        logger: this.logger,
+        redact: (t) => this.redactor.redact(t),
+        timeoutMs: cfg.timeoutSec * 1000,
+      });
+      const task = this.requireTask();
+      const answer = await this.vision.ask(png, `Task: ${this.redactor.redact(task.spec.prompt).slice(0, 300)}\n${question}`);
+      this.host.emit(this.taskId, { type: "log", level: "info", text: `vision (${reason}): ${answer.text.slice(0, 160)}` });
+      this.applyUsage(this.meter.visionCall(answer.costUsd));
+      return answer.text || undefined;
+    } catch (err) {
+      this.host.emit(this.taskId, { type: "log", level: "warn", text: `vision helper failed (${reason}): ${errorMessage(err)}` });
+      return undefined;
     }
   }
 
@@ -388,7 +473,8 @@ export class TaskRun {
         this.host.emit(this.taskId, { type: "tool_call", id: update.toolCallId, title, ...(update.kind ? { kind: update.kind } : {}), status: update.status ?? "pending" });
         this.setActivity(title);
         if (isFinishCall(update.title, update.name)) return;
-        const steps = this.meter.toolCall(update.toolCallId);
+        const steps = this.meter.toolCall(update.toolCallId, this.currentModel ?? "default");
+        if (this.escalatedUntilStep !== undefined && steps >= this.escalatedUntilStep && !this.switchPlan) this.requestSwitch({ model: this.baseModel, prompt: HAND_BACK_PROMPT, escalate: false });
         if (update.status === "completed" || update.status === "failed") this.meter.toolDone(update.toolCallId);
         this.host.update(this.taskId, (t) => {
           t.usage = this.usage;
@@ -517,6 +603,7 @@ export class TaskRun {
   private async shutdownResources(): Promise<void> {
     this.host.hitl.cancel(this.taskId, "task finished");
     this.host.rpc.revoke(this.taskId);
+    await this.vision?.close();
     await this.conn?.close().catch((err: unknown) => this.logger.debug("agent close failed", { error: errorMessage(err) }));
     await this.env?.cleanup().catch((err: unknown) => this.logger.warn("browser cleanup failed", { error: errorMessage(err) }));
   }

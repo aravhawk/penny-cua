@@ -18,6 +18,9 @@ export interface DriverOptions {
   exec?: (tool: string, args: Record<string, unknown>) => Promise<McpCallResult>;
 }
 
+const BLUR_ON = "(() => { const s = document.createElement('style'); s.id = 'penny-blur'; s.textContent = 'input[type=password], [data-penny-secret] { filter: blur(8px) !important; }'; document.head.appendChild(s); })()";
+const BLUR_OFF = "document.getElementById('penny-blur')?.remove()";
+
 /**
  * Drives the same agent-browser session the ACP agent uses, through `agent-browser mcp call <tool> -`.
  * Arguments (including secret text) travel over the child's stdin as JSON, never argv or the environment.
@@ -71,12 +74,19 @@ export class AgentBrowserDriver implements BrowserDriver {
     return res.content?.find((c) => c.type === "text")?.text ?? "";
   }
 
+  /** Tag the field that just took focus as secret, so screenshots blur it. A ref cannot be resolved from page script, but fill focuses its target. */
+  private async markSecret(): Promise<void> {
+    await this.call("agent_browser_eval", { script: "document.activeElement && document.activeElement.setAttribute('data-penny-secret', '1')" }).catch(() => undefined);
+  }
+
   async fill(selector: string, text: string): Promise<void> {
     await this.call("agent_browser_fill", { selector, text });
+    await this.markSecret();
   }
 
   async type(selector: string, text: string): Promise<void> {
     await this.call("agent_browser_type", { selector, text, clear: true });
+    await this.markSecret();
   }
 
   async press(key: string): Promise<void> {
@@ -91,11 +101,16 @@ export class AgentBrowserDriver implements BrowserDriver {
     return this.text("agent_browser_snapshot", { interactive: opts?.interactiveOnly ?? true });
   }
 
-  async screenshot(): Promise<Buffer> {
-    const res = await this.call("agent_browser_screenshot", {});
-    const image = res.content?.find((c) => c.type === "image" && c.data);
-    if (!image?.data) throw new PennyError("agent-browser returned no screenshot data", "browser_error", 502);
-    return Buffer.from(image.data, "base64");
+  async screenshot(opts?: { annotate?: boolean }): Promise<Buffer> {
+    await this.call("agent_browser_eval", { script: BLUR_ON }).catch(() => undefined);
+    try {
+      const res = await this.call("agent_browser_screenshot", opts?.annotate ? { annotate: true } : {});
+      const image = res.content?.find((c) => c.type === "image" && c.data);
+      if (!image?.data) throw new PennyError("agent-browser returned no screenshot data", "browser_error", 502);
+      return Buffer.from(image.data, "base64");
+    } finally {
+      await this.call("agent_browser_eval", { script: BLUR_OFF }).catch(() => undefined);
+    }
   }
 
   url(): Promise<string> {

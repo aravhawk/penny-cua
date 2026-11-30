@@ -52,6 +52,10 @@ export class UsageMeter {
   private turns = 0;
   private extraActions = 0;
   private readonly running = new Set<string>();
+  private readonly models: Record<string, number> = {};
+  private visionCalls = 0;
+  private escalations = 0;
+  private extraCostUsd = 0;
   private cumulativeSessionCost: number | undefined;
 
   constructor(
@@ -60,7 +64,8 @@ export class UsageMeter {
   ) {}
 
   /** Count one tool call (= one step). A call that starts while none is running begins a new turn. */
-  toolCall(id?: string): number {
+  toolCall(id?: string, model?: string): number {
+    if (model) this.models[model] = (this.models[model] ?? 0) + 1;
     if (this.running.size === 0) this.turns += 1;
     if (id !== undefined) this.running.add(id);
     this.toolCalls += 1;
@@ -71,6 +76,17 @@ export class UsageMeter {
   /** A tool call finished, so the next one starts a new turn. */
   toolDone(id: string): void {
     this.running.delete(id);
+  }
+
+  /** One vision helper call, with the dollars it cost when the helper's agent reported them. Returns the USD added. */
+  visionCall(costUsd = 0): number {
+    this.visionCalls += 1;
+    this.extraCostUsd += Math.max(0, costUsd);
+    return this.advance();
+  }
+
+  escalated(): void {
+    this.escalations += 1;
   }
 
   /** Actions a batch call ran beyond the call itself. */
@@ -135,6 +151,9 @@ export class UsageMeter {
       toolCalls: this.toolCalls,
       turns: this.turns,
       actions: this.toolCalls + this.extraActions,
+      models: { ...this.models },
+      visionCalls: this.visionCalls,
+      escalations: this.escalations,
     };
   }
 
@@ -144,13 +163,13 @@ export class UsageMeter {
   }
 
   private cost(tokens: TokenCounts): Pick<Usage, "costUsd" | "costSource"> {
-    if (this.agentCostUsd !== undefined) return { costUsd: this.agentCostUsd, costSource: "agent" };
+    if (this.agentCostUsd !== undefined) return { costUsd: this.agentCostUsd + this.extraCostUsd, costSource: "agent" };
     const pricing = this.pricing;
-    if (!pricing || tokens.input + tokens.output === 0) return { costUsd: 0, costSource: "unknown" };
+    if (!pricing || tokens.input + tokens.output === 0) return this.extraCostUsd > 0 ? { costUsd: this.extraCostUsd, costSource: "agent" } : { costUsd: 0, costSource: "unknown" };
     const cached = Math.min(tokens.cached, tokens.input);
     const cachedRate = pricing.cachedPerMTok ?? pricing.inputPerMTok;
     const usd = ((tokens.input - cached) * pricing.inputPerMTok + cached * cachedRate + tokens.output * pricing.outputPerMTok) / 1_000_000;
-    return { costUsd: usd, costSource: "estimated" };
+    return { costUsd: usd + this.extraCostUsd, costSource: "estimated" };
   }
 
   private advance(): number {

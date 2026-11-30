@@ -4,7 +4,8 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult, type Tool } from "@modelcontextprotocol/sdk/types.js";
 import type { ResolvedBinary } from "./binary.js";
-import { BATCH_TOOL, BATCH_TOOLS, FORM_TOOL, runBatch, runFillForm, type SnapshotMemory } from "./batch.js";
+import { PageWatch, type WatchDeps } from "../vision/watch.js";
+import { BATCH_TOOL, BATCH_TOOLS, describeChange, FORM_TOOL, pageUrl, runBatch, runFillForm, type SnapshotMemory } from "./batch.js";
 import { allowedArguments, compactSnapshot, leanTools } from "./lean.js";
 import { VERSION } from "../version.js";
 
@@ -24,14 +25,27 @@ export function rpcRedactor(endpoint: string, token: string, fetchImpl: typeof f
   };
 }
 
+async function rpcPost(endpoint: string, token: string, path: string, body: unknown, fetchImpl: typeof fetch): Promise<unknown> {
+  const res = await fetchImpl(new URL(path, endpoint), {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error(`${path} RPC failed: ${res.status}`);
+  return res.json();
+}
+
 /** Tell the daemon how many extra actions a batch ran, so usage can show actions per turn. */
 export function rpcActions(endpoint: string, token: string, fetchImpl: typeof fetch = fetch): (extra: number) => Promise<void> {
-  return async (extra) => {
-    await fetchImpl(new URL("/actions", endpoint), {
-      method: "POST",
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-      body: JSON.stringify({ extra }),
-    });
+  return async (extra) => void (await rpcPost(endpoint, token, "/actions", { extra }, fetchImpl));
+}
+
+/** The vision rules' two calls into the daemon, which owns the screenshot, the helper and the model switch. */
+export function rpcVision(endpoint: string, token: string, taskIsVisual: boolean, fetchImpl: typeof fetch = fetch): WatchDeps {
+  return {
+    taskIsVisual,
+    look: async (reason, question) => ((await rpcPost(endpoint, token, "/look", { reason, question }, fetchImpl)) as { text?: string }).text,
+    stuck: async (reason) => void (await rpcPost(endpoint, token, "/stuck", { reason }, fetchImpl)),
   };
 }
 
@@ -68,6 +82,8 @@ export interface ProxyOptions {
   redact: RedactFn;
   /** Told how many extra actions each batch call ran beyond the call itself. */
   onActions?: (extra: number) => Promise<void>;
+  /** Vision rules: look on a trigger, escalate when stuck. Omit to run without them. */
+  vision?: WatchDeps;
   /** Add `human: true` to clicks so pointer movement looks like a person's. */
   humanize?: boolean;
   /** Offer only the lean tool set with terse descriptions (default true). */
@@ -105,13 +121,15 @@ export async function runBrowserProxy(opts: ProxyOptions): Promise<void> {
     return (await client.callTool({ name, arguments: humanize ? { human: true, ...args } : args })) as CallToolResult;
   };
   const maxChars = opts.maxOutputChars ?? 0;
+  const watch = opts.vision ? new PageWatch(opts.vision) : undefined;
+  const textOf = (result: CallToolResult): string => result.content.map((part) => (part.type === "text" ? part.text : "")).join("\n").trim();
   const server = new Server({ name: "browser", version: VERSION }, { capabilities: { tools: {} }, ...(surface.instructions ? { instructions: surface.instructions } : {}) });
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: surface.tools }));
   server.setRequestHandler(CallToolRequestSchema, async (req) => {
     const { name, arguments: given } = req.params;
     let args: Record<string, unknown> = given ?? {};
     if (name === BATCH_TOOL || name === FORM_TOOL) {
-      const outcome = await (name === BATCH_TOOL ? runBatch : runFillForm)(args, upstreamCall, memory);
+      const outcome = await (name === BATCH_TOOL ? runBatch : runFillForm)(args, upstreamCall, memory, { beforeClick: async (ref) => watch?.beforeClick(ref, memory.last) });
       if (outcome.ran > 1) await opts.onActions?.(outcome.ran - 1).catch(() => undefined);
       return truncateResult(await redactResult(outcome.result, opts.redact), maxChars);
     }
@@ -121,13 +139,28 @@ export async function runBrowserProxy(opts: ProxyOptions): Promise<void> {
       args = Object.fromEntries(Object.entries(args).filter(([key]) => allowed.includes(key)));
       if (name === "agent_browser_snapshot") args = { compact: true, ...args };
     }
-    const result = await upstreamCall(name, args);
-    if (name === "agent_browser_snapshot" && !result.isError && !args["delta"] && !args["selector"] && args["interactive"] !== false) {
-      memory.last = compactSnapshot(result.content.map((part) => (part.type === "text" ? part.text : "")).join("\n").trim());
+    if (name === "agent_browser_click" && typeof args["selector"] === "string") {
+      const refusal = await watch?.beforeClick(args["selector"], memory.last);
+      if (refusal) return { isError: true, content: [{ type: "text", text: refusal }] };
     }
+    const result = await upstreamCall(name, args);
     const redacted = await redactResult(result, opts.redact);
-    const shaped = lean && name === "agent_browser_snapshot" ? { ...redacted, content: redacted.content.map((part) => (part.type === "text" ? { ...part, text: compactSnapshot(part.text) } : part)) } : redacted;
-    return truncateResult(shaped, maxChars);
+    const isPageSnapshot = name === "agent_browser_snapshot" && !redacted.isError && !args["delta"] && !args["selector"] && args["interactive"] !== false;
+    let shaped = redacted;
+    let page: string | undefined;
+    if (isPageSnapshot) {
+      page = compactSnapshot(textOf(redacted));
+      const url = await pageUrl(upstreamCall);
+      const shown = memory.last !== undefined && memory.url === url ? describeChange(memory.last, page) : page;
+      memory.last = page;
+      memory.url = url;
+      shaped = { ...redacted, content: [{ type: "text", text: shown }] };
+    } else if (lean && name === "agent_browser_snapshot") {
+      shaped = { ...redacted, content: redacted.content.map((part) => (part.type === "text" ? { ...part, text: compactSnapshot(part.text) } : part)) };
+    }
+    const hint = await watch?.after(name, args, redacted, page ?? memory.last);
+    const out = truncateResult(shaped, maxChars);
+    return hint ? { ...out, content: [...out.content, { type: "text", text: hint }] } : out;
   });
   const stdio = new StdioServerTransport();
   const shutdown = async () => {

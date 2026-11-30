@@ -18,6 +18,8 @@ Values that hold credentials accept a literal, `{"env": "NAME"}`, or `{"vault": 
 | `browser.headless` | `auto` | `auto` opens a window only when this user has a live Wayland or X11 session (macOS: a GUI login) and otherwise runs headless. `true` always runs headless. `false` asks for a window and still falls back to headless when none exists. The mode picked is logged on every task. `--headless`, `--headed` and `PENNY_CUA_HEADLESS=1\|0\|auto` override it. |
 | `browser.tools` | `lean` | `lean` offers the 17 browser tools tasks use; `full` offers agent-browser's whole core set at about seven times the token cost. |
 | `browser.maxOutputChars` | 12000 | Longest text a browser tool returns to the agent (0 = no cap). |
+| `vision.enabled`, `vision.model`, `vision.maxCalls`, `vision.timeoutSec`, `vision.agent` | true, `z-ai/glm-5.3-flash`, 6, 60, `command-code` | The screenshot helper used on rule triggers. A large model is refused. See [AGENTS.md](AGENTS.md#model-policy). |
+| `escalation.enabled`, `escalation.model`, `escalation.steps`, `escalation.maxPerTask`, `escalation.agent` | true, `z-ai/glm-5.3-flash`, 8, 2, `command-code` | A second small model drives for a few steps when the agent is stuck, then hands back. A large model is refused. |
 | `browser.executablePath` | auto | Chromium or Chrome binary. Found on `PATH` otherwise. |
 | `browser.stealth` | true | No automation flag, a normal desktop user agent. |
 | `browser.humanize` | true | Clicks use a human-like pointer path. |

@@ -27,6 +27,20 @@ Entries under `agents` are merged over the preset of the same name, so `{"agents
 
 The agent runs as your OS user with a minimal environment (see [THREAT-MODEL.md](THREAT-MODEL.md)). `permissions` controls its ACP permission requests: `allow-computer-use` (default: browser, desktop and penny tools, plus writes inside the task directory), `allow-all`, or `deny-all`.
 
+## Model policy
+
+penny-cua runs on small, cheap models and never reaches for a large one. On Command Code's Go plan that means:
+
+* **Driver**: `deepseek/deepseek-v4.1-flash`, pinned in the `command-code` preset. `cmd acp` takes no model flag; penny-cua selects it over ACP (`session/set_config_option` for the `model` option, else `session/set_model`), and `cmd` rejects ids it does not offer. A pinned model that cannot be selected **fails the task** with the agent's reason instead of running on whatever the agent's default is. Change it with `agents.command-code.model` (`cmd --list-models` shows the ids; Command Code 1.93 offers no separate "1017" build of Flash). `penny-cua doctor` shows the effective model.
+* **Vision helper**: `vision.model`, default `z-ai/glm-5.3-flash` (native vision). It is asked only when a rule fires: the task names a map, chart, canvas, seat, colour picker, image or captcha; the accessibility snapshot has no labelled control; the agent repeats an action with no change or hits two element errors in a row; or it is about to click a final submit (the page is checked first and the click is held back if the check finds a problem). The helper runs in its own `cmd acp` session with the annotated screenshot (`screenshot --annotate`, label N is ref @eN) as an image block, answers with @refs or a short description and never pixel coordinates, and has no tools. Fields the vault filled and password inputs are blurred in the screenshot before it is taken. At most `vision.maxCalls` (6) per task.
+* **Escalation**: when the agent is still stuck after the helper's answer, `escalation.model` (default `z-ai/glm-5.3-flash`) drives for `escalation.steps` (8) tool calls and then the main model takes over again, at most `escalation.maxPerTask` (2) times. The session and its history carry over; only the model changes.
+
+**No large model is ever a default or an escalation target.** `vision.model` and `escalation.model` are rejected at load time when they name Sonnet, Opus, Fable, GPT-6 Sol or Astra, GPT-5.5, any `-pro` or `-max` model, GLM-5.3 (non-Flash) and similar. Claude Haiku 5.5 and GPT-6 Luna are allowed only if you set them yourself; Haiku needs Command Code's GOAT plan and is not on Go, so neither is a default. Both features apply to the `command-code` agent (`vision.agent` and `escalation.agent`); with another agent they use that agent's own model ids only if you configure them.
+
+Context stays append-only so the provider's prompt cache keeps hitting: the first prompt and the tool list are fixed for a task, vision answers are appended to the tool result that triggered them, and snapshots after the first on the same page are sent as diffs of the interactive-only tree, each capped at `browser.maxOutputChars` (12,000 characters, about 3k tokens). A model switch starts a new cache prefix, which is why escalation is a last resort.
+
+`penny-cua run` prints, per task, the steps under each model, vision calls and escalations next to turns and cost; the same fields are in `usage` (`models`, `visionCalls`, `escalations`).
+
 ## Cost
 
 Every task reports `usage`: tokens, dollars, steps. The dollar figure is the agent's own when it reports one (`costSource: "agent"`); otherwise tokens are priced with the agent's `pricing` (`"estimated"`); with no signal at all it is `"unknown"` and caps cannot be enforced, which is logged.

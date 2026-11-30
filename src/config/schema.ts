@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isLargeModel } from "./models.js";
 import { parseWebUrl } from "./url.js";
 
 /** A host name; a pasted URL is reduced to its host (and port). */
@@ -200,12 +201,42 @@ const callbackConfig = z.object({
   allowedHosts: z.array(hostName).default([]),
 });
 
+const notLarge = (what: string) => (model: string, ctx: z.RefinementCtx): void => {
+  if (isLargeModel(model)) ctx.addIssue({ code: "custom", message: `${what} must be a small model: "${model}" is too large to use as a helper or escalation target` });
+};
+
+const visionConfig = z.object({
+  /** Ask a vision model for help on rule triggers (a visual task, an empty accessibility tree, a stuck agent, a final submit). */
+  enabled: z.boolean().default(true),
+  /** The ACP agent that serves the helper model. */
+  agent: z.string().default("command-code"),
+  /** Command Code model id of the vision helper. */
+  model: z.string().superRefine(notLarge("vision.model")).default("z-ai/glm-5.3-flash"),
+  /** Most helper calls one task may make. */
+  maxCalls: z.number().int().min(0).default(6),
+  timeoutSec: z.number().int().min(5).default(60),
+});
+
+const escalationConfig = z.object({
+  /** When the agent is stuck, let a second small model drive for a few steps, then hand back. */
+  enabled: z.boolean().default(true),
+  /** Escalation applies only while this agent drives the task (its model ids are the ones below). */
+  agent: z.string().default("command-code"),
+  model: z.string().superRefine(notLarge("escalation.model")).default("z-ai/glm-5.3-flash"),
+  /** Tool calls the escalation model gets before the main model takes over again. */
+  steps: z.number().int().min(1).default(8),
+  /** Most escalations one task may use. */
+  maxPerTask: z.number().int().min(0).default(2),
+});
+
 export const configSchema = z.object({
   defaultAgent: z.string().default("command-code"),
   /** Merged over built-in presets (src/engine/acp/presets.ts). */
   agents: z.record(z.string(), agentConfigOverride).default({}),
   limits: limitsConfig.default(limitsConfig.parse({})),
   browser: browserConfig.default(browserConfig.parse({})),
+  vision: visionConfig.default(visionConfig.parse({})),
+  escalation: escalationConfig.default(escalationConfig.parse({})),
   desktop: desktopConfig.default(desktopConfig.parse({})),
   server: serverConfig.default(serverConfig.parse({})),
   notifiers: notifierConfig.default({}),

@@ -21,6 +21,7 @@ function fake(over: Record<string, (args: Record<string, unknown>) => CallToolRe
     const key = [name.replace("agent_browser_", ""), args["selector"] ?? args["key"] ?? args["url"] ?? args["text"] ?? ""].join(" ");
     if (name === "agent_browser_snapshot") return ok(pages[Math.min(shot++, pages.length - 1)]);
     if (name === "agent_browser_wait_for_load") return ok();
+    if (name === "agent_browser_get_url") return ok("http://site/");
     log.push(key + (name === "agent_browser_fill" ? "=" + String(args["text"]) : ""));
     return over[name]?.(args) ?? ok();
   };
@@ -75,7 +76,7 @@ describe("runBatch", () => {
   it("returns only the lines that changed since the snapshot the agent last saw", async () => {
     const after = FORM.replace('[checked=false, ref=e1]', '[checked=true, ref=e1]');
     const { call } = fake({}, [after]);
-    const { result } = await runBatch({ actions: [{ do: "click", ref: "@e1" }] }, call, { last: FORM });
+    const { result } = await runBatch({ actions: [{ do: "click", ref: "@e1" }] }, call, { last: FORM, url: "http://site/" });
     const text = (result.content[0] as { text: string }).text;
     expect(text).toContain("Changed since your last snapshot (1 of 6 lines");
     expect(text).toContain("checked=true");
@@ -87,6 +88,8 @@ describe("describeChange", () => {
   it("gives the whole snapshot with no baseline or when most of the page changed, and says when nothing changed", () => {
     expect(describeChange(undefined, FORM)).toBe(FORM);
     expect(describeChange(FORM, FORM)).toContain("No visible change");
+    const withoutButton = FORM.replace('\n- button "Next" [ref=e2]', "");
+    expect(describeChange(FORM, withoutButton)).toContain('Removed since your last snapshot (1 lines; every other ref is unchanged):\n- button "Next" [ref=e2]');
     const other = '- heading "Done" [ref=e1]\n- button "Back" [ref=e2]';
     expect(describeChange(FORM, other)).toBe(other);
   });
