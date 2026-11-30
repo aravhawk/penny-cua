@@ -8,7 +8,7 @@ import { RESTART_EXIT_CODE, recoverFromBadUpdate, startUpdateLoop } from "../../
 import { serveHttp } from "./serve-http.js";
 import { loadServiceEnv } from "../../service/manager.js";
 import { clearHttpState, writeHttpState } from "../../service/http-state.js";
-import { nextFreePort, portHolder } from "../../util/port.js";
+import { checkPort, nextFreePort, portHolder } from "../../util/port.js";
 import type { LoadedConfig } from "../../config/load.js";
 import type { ConfigInput } from "../../config/schema.js";
 
@@ -84,7 +84,7 @@ export function register(program: Command, load: (overrides?: ConfigInput) => Lo
         const code = (err as NodeJS.ErrnoException).code;
         if (code !== "EADDRINUSE" && code !== "EACCES") throw err;
         const holder = code === "EADDRINUSE" ? await portHolder(port) : undefined;
-        const next = code === "EADDRINUSE" ? await nextFreePort(host, port) : undefined;
+        const next = code === "EADDRINUSE" ? await nextFreePort(port + 1, (p) => checkPort(p, host)).catch(() => undefined) : undefined;
         const reason = code === "EADDRINUSE" ? `port ${port} on ${host} is already in use${holder ? ` by ${holder}` : ""}` : `not allowed to listen on ${host}:${port}`;
         const fix = `set server.port${next ? ` (${next} is free)` : ""} in the config, or stop what holds the port; penny-cua setup can pick a free one`;
         app.logger.error(`the MCP/HTTP server did not start: ${reason}. ${fix}`);

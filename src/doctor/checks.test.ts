@@ -52,12 +52,12 @@ createInterface({ input: process.stdin }).on("line", (l) => {
     const config = configSchema.parse({});
 
     it("passes when the port is free", async () => {
-      const [res] = await checkPort(config, setup(), { isFree: async () => true });
+      const [res] = await checkPort(config, setup(), { available: async () => ({ ok: true }) });
       expect(res).toMatchObject({ status: "pass", detail: "127.0.0.1:8788 is free" });
     });
 
     it("fails when something else holds it, naming it and the next free port", async () => {
-      const [res] = await checkPort(config, setup(), { isFree: async () => false, holder: async () => "node /home/pi/cc-mcp/dist/index.js (pid 812)", next: async () => 8789 });
+      const [res] = await checkPort(config, setup(), { available: async (p) => (p === 8788 ? { ok: false, reason: "in use" } : { ok: true }), holder: async () => "node /home/pi/cc-mcp/dist/index.js (pid 812)" });
       expect(res).toMatchObject({ status: "fail" });
       expect(res?.detail).toBe("127.0.0.1:8788 is already in use by node /home/pi/cc-mcp/dist/index.js (pid 812)");
       expect(res?.fix).toContain("8789");
@@ -66,7 +66,7 @@ createInterface({ input: process.stdin }).on("line", (l) => {
     it("passes when it is our own daemon that holds it", async () => {
       const p = setup();
       writeHttpState(p.runDir, { state: "listening", host: "127.0.0.1", port: 8788 });
-      const [res] = await checkPort(config, p, { isFree: async () => false });
+      const [res] = await checkPort(config, p, { available: async () => ({ ok: false, reason: "in use" }) });
       expect(res).toMatchObject({ status: "pass" });
       expect(res?.detail).toContain("penny-cua");
     });
@@ -74,7 +74,7 @@ createInterface({ input: process.stdin }).on("line", (l) => {
     it("fails with the daemon's own explanation when it could not start its HTTP server", async () => {
       const p = setup();
       writeHttpState(p.runDir, { state: "failed", host: "127.0.0.1", port: 8788, error: "port 8788 is already in use by node (pid 812)" });
-      const [res] = await checkPort(config, p, { isFree: async () => false });
+      const [res] = await checkPort(config, p, { available: async () => ({ ok: false, reason: "in use" }) });
       expect(res).toMatchObject({ status: "fail", detail: "port 8788 is already in use by node (pid 812)" });
       clearHttpState(p.runDir);
     });

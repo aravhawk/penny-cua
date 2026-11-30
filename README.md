@@ -24,7 +24,7 @@ Needs Node 22+, Chromium or Chrome, and an ACP agent. This uses [Command Code](h
 git clone https://github.com/aravhawk/penny-cua && cd penny-cua
 npm install && npm run build && npm link
 npm i -g command-code && cmd login
-penny-cua setup                # checks the machine, the agent login, creates a vault, installs the service
+penny-cua setup                # checks the machine, the agent login, creates a vault, picks a free port, installs the service
 penny-cua run "Open news.ycombinator.com and return the top 3 titles as JSON"
 ```
 

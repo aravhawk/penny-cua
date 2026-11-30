@@ -1,32 +1,35 @@
 import { createServer } from "node:net";
 import { describe, expect, it } from "vitest";
-import { isPortFree, nextFreePort, portHolder } from "./port.js";
+import { checkPort, nextFreePort, parsePort, portHolder } from "./port.js";
+
+describe("parsePort", () => {
+  it("takes whole ports from 1 to 65535 only", () => {
+    expect(parsePort(" 8787 ")).toEqual({ ok: true, port: 8787 });
+    for (const bad of ["", "0", "65536", "80.5", "-1", "abc", "1e3"]) expect(parsePort(bad).ok).toBe(false);
+  });
+});
+
+describe("checkPort and nextFreePort", () => {
+  it("sees a port something is listening on, and skips past it", async () => {
+    const holder = createServer();
+    await new Promise<void>((resolve) => holder.listen(0, "127.0.0.1", resolve));
+    const busy = (holder.address() as { port: number }).port;
+    try {
+      expect(await checkPort(busy, "127.0.0.1")).toEqual({ ok: false, reason: `port ${busy} is already in use on 127.0.0.1` });
+      const next = await nextFreePort(busy, (p) => checkPort(p, "127.0.0.1"));
+      expect(next).toBeGreaterThan(busy);
+      expect((await checkPort(next, "127.0.0.1")).ok).toBe(true);
+    } finally {
+      holder.close();
+    }
+  });
+});
 
 const reply = (stdout: string) => async () => ({ code: 0, stdout, stderr: "" });
 
-describe("isPortFree", () => {
-  it("is false while something listens on the port and true after it stops", async () => {
-    const server = createServer();
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const port = (server.address() as { port: number }).port;
-    expect(await isPortFree("127.0.0.1", port)).toBe(false);
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-    expect(await isPortFree("127.0.0.1", port)).toBe(true);
-  });
-});
-
-describe("nextFreePort", () => {
-  it("skips taken ports and gives up after the search window", async () => {
-    expect(await nextFreePort("h", 8788, async (_h, p) => p >= 8790)).toBe(8790);
-    expect(await nextFreePort("h", 8788, async () => false, 5)).toBeUndefined();
-    expect(await nextFreePort("h", 65534, async () => true)).toBe(65535);
-    expect(await nextFreePort("h", 65535, async () => true)).toBeUndefined();
-  });
-});
-
 describe("portHolder", () => {
   it("reads the process from ss output", async () => {
-    const holder = await portHolder(8787, reply('LISTEN 0 511 127.0.0.1:8787 0.0.0.0:* users:(("node",pid=${process.pid},fd=19))\n'.replace("${process.pid}", String(process.pid))));
+    const holder = await portHolder(8787, reply(`LISTEN 0 511 127.0.0.1:8787 0.0.0.0:* users:(("node",pid=${process.pid},fd=19))\n`));
     expect(holder).toContain(`(pid ${process.pid})`);
   });
 

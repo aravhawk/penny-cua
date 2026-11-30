@@ -11,7 +11,7 @@ import type { Paths } from "../config/paths.js";
 import { detectDesktop } from "../desktop/detect.js";
 import { readHttpState } from "../service/http-state.js";
 import type { ServiceStatus } from "../service/manager.js";
-import { isPortFree, nextFreePort, portHolder } from "../util/port.js";
+import { checkPort as probePort, nextFreePort, portHolder, type PortCheck } from "../util/port.js";
 import { readUpdateState } from "../update/state.js";
 import { detectInstall } from "../update/updater.js";
 import { VERSION } from "../version.js";
@@ -232,15 +232,16 @@ export async function checkService(read?: () => Promise<ServiceStatus>): Promise
 export async function checkPort(
   config: Config,
   paths: Paths,
-  deps: { isFree?: typeof isPortFree; holder?: typeof portHolder; next?: typeof nextFreePort } = {},
+  deps: { available?: (port: number) => Promise<PortCheck>; holder?: typeof portHolder } = {},
 ): Promise<CheckResult[]> {
   const { host, port } = config.server;
   const state = readHttpState(paths.runDir);
   if (state?.state === "listening") return [ok("port", "Server port", `${host}:${state.port} (penny-cua, pid ${state.pid})`)];
   if (state?.state === "failed") return [fail("port", "Server port", state.error ?? `the HTTP server did not start on ${host}:${port}`, "penny-cua setup picks a free port, or set server.port in the config")];
-  if (await (deps.isFree ?? isPortFree)(host, port)) return [ok("port", "Server port", `${host}:${port} is free`)];
+  const available = deps.available ?? ((p: number) => probePort(p, host));
+  if ((await available(port)).ok) return [ok("port", "Server port", `${host}:${port} is free`)];
   const holder = await (deps.holder ?? portHolder)(port);
-  const next = await (deps.next ?? nextFreePort)(host, port);
+  const next = await nextFreePort(port + 1, available).catch(() => undefined);
   return [fail("port", "Server port", `${host}:${port} is already in use${holder ? ` by ${holder}` : ""}`, `Set server.port${next ? ` to ${next}` : ""} in the config (penny-cua setup does it), or stop what holds the port`)];
 }
 
