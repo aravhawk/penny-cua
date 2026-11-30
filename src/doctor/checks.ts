@@ -12,6 +12,10 @@ import { detectDesktop } from "../desktop/detect.js";
 import { readHttpState } from "../service/http-state.js";
 import type { ServiceStatus } from "../service/manager.js";
 import { checkPort as probePort, nextFreePort, portHolder, type PortCheck } from "../util/port.js";
+import { createLinkCli } from "../payments/factory.js";
+import { describeLimits } from "../payments/setup.js";
+import type { LinkCli } from "../payments/link-cli.js";
+import { errorMessage } from "../util/errors.js";
 import { readUpdateState } from "../update/state.js";
 import { detectInstall } from "../update/updater.js";
 import { VERSION } from "../version.js";
@@ -34,6 +38,8 @@ export interface DoctorContext {
   configIssues?: ConfigIssue[];
   /** Reads the background service state; omitted where services are not supported. */
   serviceStatus?: () => Promise<ServiceStatus>;
+  /** Replaces the link-cli wrapper built from config.payments. */
+  link?: LinkCli;
   /** Spawn the configured ACP agent and run initialize + session/new (needs network/auth, slower). */
   probeAgent?: boolean;
 }
@@ -119,7 +125,7 @@ function checkState(paths: Paths, configFile?: string, configIssues: ConfigIssue
   if (configIssues.length > 0) {
     for (const issue of configIssues) results.push(fail("config", "Config", `${formatIssue(issue)} (ignored; the default is used)`, `Run penny-cua setup to fix it, or edit ${configFile ?? "the config file"}`));
   } else results.push(configFile ? ok("config", "Config", configFile) : info("config", "Config", "no config file, using defaults (agent: command-code)"));
-  results.push(existsSync(paths.vaultFile) ? ok("vault", "Vault", "initialized") : info("vault", "Vault", "not initialized: run `penny-cua vault init` to store logins, TOTP seeds and cards"));
+  results.push(existsSync(paths.vaultFile) ? ok("vault", "Vault", "initialized") : info("vault", "Vault", "not initialized: run `penny-cua vault init` to store logins and TOTP seeds"));
   return results;
 }
 
@@ -263,6 +269,31 @@ export function checkVaultForService(paths: Paths, serviceInstalled: boolean, ho
   return [fail("vault-service", "Vault and service", "the vault is passphrase-protected and the background service has no passphrase, so it stays locked (tasks warn \"Vault is locked\")", "penny-cua setup offers to store it in service.env (mode 600), or: penny-cua vault passwd --method keyfile, then penny-cua service restart")];
 }
 
+/** Link sign-in and the spend limits left. Quiet when payments were never set up. */
+export async function checkPayments(config: Config, paths: Paths, link: LinkCli = createLinkCli(config)): Promise<CheckResult[]> {
+  const title = "Payments (Stripe Link)";
+  if (!existsSync(paths.linkAuthFile)) return [info("payments", title, "not set up: run `penny-cua payments setup` to pay at checkouts with one-time Link cards")];
+  const version = await link.version();
+  if (version === undefined) return [warn("payments", title, "link-cli is not installed or does not run, so tasks cannot pay", "penny-cua payments setup")];
+  let auth;
+  try {
+    auth = await link.authStatus();
+  } catch (err) {
+    return [warn("payments", title, `could not check the Link login: ${errorMessage(err)}`, "penny-cua payments setup")];
+  }
+  if (!auth.authenticated) return [warn("payments", title, "not signed in to Link, so tasks cannot pay", "penny-cua payments setup")];
+  const mode = config.payments.test ? "; test mode, nothing is charged" : "";
+  try {
+    const user = await link.userInfo();
+    const limits = describeLimits(user);
+    const results = [ok("payments", title, `signed in (link-cli ${version})${limits ? `; ${limits}` : ""}${mode}`)];
+    if (user.country && !["US", "CA"].includes(user.country)) results.push(warn("payments-country", title, `Link agent payments work for US and Canadian accounts only; this account is in ${user.country}`));
+    return results;
+  } catch (err) {
+    return [warn("payments", title, `signed in, but the spend limits could not be read: ${errorMessage(err)}${mode}`)];
+  }
+}
+
 export function checkUpdates(config: Config, paths: Paths, pnpmFound: () => boolean = () => spawnSync("pnpm", ["--version"], { encoding: "utf8" }).status === 0): CheckResult[] {
   const install = detectInstall();
   if (install.kind === "unknown") return [info("updates", "Updates", `penny-cua ${install.version} cannot update itself (not a git checkout or a global npm install)`)];
@@ -290,6 +321,7 @@ export async function runDoctor(ctx: DoctorContext, resolveAgent: (name: string)
     ...checkIntegrations(ctx.config),
     ...(await checkService(read)),
     ...checkVaultForService(ctx.paths, installed),
+    ...(await checkPayments(ctx.config, ctx.paths, ctx.link)),
     ...checkUpdates(ctx.config, ctx.paths),
   ];
   if (ctx.probeAgent) results.push(...(await probeAgent(resolveAgent(ctx.config.defaultAgent))));

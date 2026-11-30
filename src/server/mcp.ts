@@ -44,7 +44,7 @@ const INSTRUCTIONS = [
   "penny-cua runs browser/desktop tasks on a real computer using a cheap agent.",
   "Workflow: start_task (optionally with wait=60 to long-poll in the same call) -> if status is waiting_input answer the pending question with answer_question -> read result from get_task/wait_task -> get_artifacts for screenshots/files.",
   "Prefer wait_task over polling get_task. Tasks can take minutes; a wait that times out just returns the current state, call it again.",
-  "Never send passwords or card numbers in prompts: store them with the local CLI (penny-cua vault add) and refer to them by label.",
+  "Never send passwords or card numbers in prompts: store passwords with the local CLI (penny-cua vault add) and refer to them by label. Cards are never stored; payments go through Link.",
 ].join(" ");
 
 const statusEnum = z.enum(["queued", "running", "waiting_input", "succeeded", "failed", "cancelled", "timed_out", "budget_exceeded", "step_limit"]);
@@ -192,14 +192,14 @@ export function createMcpServer(deps: McpDeps): McpServer {
         description: "List stored credentials as previews (id, kind, label, site, field names, masked hints). Secret values are never returned. Use the label/site in task prompts so the agent can sign in with them.",
         inputSchema: {
           query: z.string().max(100).optional().describe("Substring match on label/site/tags."),
-          kind: z.enum(["login", "totp", "card", "api_key", "note", "generic"]).optional(),
+          kind: z.enum(["login", "totp", "api_key", "note", "generic"]).optional(),
           site: z.string().max(253).optional().describe("Hostname, e.g. github.com."),
         },
         annotations: { readOnlyHint: true },
       },
-      guarded("vault_list", async (args: { query?: string; kind?: "login" | "totp" | "card" | "api_key" | "note" | "generic"; site?: string }) => {
+      guarded("vault_list", async (args: { query?: string; kind?: "login" | "totp" | "api_key" | "note" | "generic"; site?: string }) => {
         requireUnlocked(vault);
-        const entries = await vault.list(args);
+        const entries = (await vault.list(args)).filter((p) => p.kind !== "card");
         return json({ count: entries.length, entries: entries.slice(0, 200) });
       }),
     );
@@ -226,14 +226,14 @@ export function createMcpServer(deps: McpDeps): McpServer {
         description:
           "Store a credential in the local encrypted vault. WARNING: the secret value travels through you (the calling agent) and its conversation log. Prefer asking the user to run `penny-cua vault add` on the host; use this only for low-risk secrets the user explicitly handed you. Returns a preview, never the value.",
         inputSchema: {
-          kind: z.enum(["login", "totp", "card", "api_key", "note", "generic"]),
+          kind: z.enum(["login", "totp", "api_key", "note", "generic"]),
           label: z.string().min(1).max(100),
           site: z.string().max(253).optional().describe("Hostname the secret applies to, e.g. github.com."),
           fields: z.record(z.string().max(100), z.string().max(8192)).refine((f) => Object.keys(f).length > 0 && Object.keys(f).length <= 32, "1-32 fields"),
           tags: z.array(z.string().max(40)).max(20).optional(),
         },
       },
-      guarded("vault_add", async (args: { kind: "login" | "totp" | "card" | "api_key" | "note" | "generic"; label: string; site?: string; fields: Record<string, string>; tags?: string[] }, note) => {
+      guarded("vault_add", async (args: { kind: "login" | "totp" | "api_key" | "note" | "generic"; label: string; site?: string; fields: Record<string, string>; tags?: string[] }, note) => {
         requireUnlocked(vault);
         const preview = await vault.add(args);
         note({ detail: `vault:${preview.id} kind=${preview.kind}` });
@@ -412,7 +412,7 @@ export function createMcpServer(deps: McpDeps): McpServer {
       {
         title: "Answer a task's question",
         description:
-          "Answer the pending question shown as needs_answer in a task. value: for code/text the text itself; for choice one of the options; for approval/payment one of approved|denied (payment approval is for the exact amount shown); for approval-type human steps use done|cannot. Only relay answers a real human gave you; do not guess codes.",
+          "Answer the pending question shown as needs_answer in a task. value: for code/text the text itself; for choice one of the options; for approval/payment one of approved|denied (a payment is approved in the Link app, never by this answer: approved only re-checks, denied cancels it); for approval-type human steps use done|cannot. Only relay answers a real human gave you; do not guess codes.",
         inputSchema: { task_id: taskId, question_id: z.string().min(1).max(64), value: z.string().min(1).max(2000) },
       },
       guarded("answer_question", async (args: { task_id: string; question_id: string; value: string }) => {

@@ -36,7 +36,7 @@ export interface VaultCommandContext {
   io?: CliIO;
 }
 
-const VISIBLE_PROMPT_FIELDS = new Set(["username", "url", "issuer", "account", "service", "name", "zip", "exp_month", "exp_year", "billing_address"]);
+const VISIBLE_PROMPT_FIELDS = new Set(["username", "url", "issuer", "account", "service"]);
 
 function defaultIO(): CliIO {
   return {
@@ -93,8 +93,11 @@ function describe(p: SecretPreview): string {
   const hints = Object.entries(p.hints)
     .map(([k, v]) => `${k}=${v}`)
     .join(" ");
-  return [p.id.padEnd(16), p.kind.padEnd(8), p.label.slice(0, 28).padEnd(28), (p.site ?? "-").padEnd(24), p.fields.join(","), hints].join("  ").trimEnd();
+  return [p.id.padEnd(16), p.kind.padEnd(8), p.label.slice(0, 28).padEnd(28), (p.site ?? "-").padEnd(24), p.fields.join(","), hints, p.kind === "card" ? "[refused: cards go through Link]" : ""].join("  ").trimEnd();
 }
+
+const CARD_NOTICE = (count: number): string =>
+  `${count} saved card record${count === 1 ? " is" : "s are"} no longer usable: penny-cua does not store cards, payments go through Link (penny-cua payments setup). Delete ${count === 1 ? "it" : "them"} with: penny-cua vault remove-cards\n`;
 
 /** Registers the `vault` command group. */
 export function register(program: Command, ctx: VaultCommandContext): void {
@@ -184,6 +187,7 @@ export function register(program: Command, ctx: VaultCommandContext): void {
     .option("--insecure-argv", "Allow --set; values are visible in ps and shell history")
     .action(
       action(async (kind: string, o: { label: string; site?: string; tag: string[]; field: string[]; stdin?: boolean; set: string[]; insecureArgv?: boolean }) => {
+        if (kind === "card") throw new PennyError("penny-cua does not store card numbers. Payments go through Link: run penny-cua payments setup.", "cards_not_stored", 400);
         if (!isKind(kind)) throw new Error(`Unknown kind "${kind}". Use one of: ${Object.keys(SECRET_FIELDS).join(", ")}`);
         if (o.set.length > 0 && !o.insecureArgv) {
           throw new Error("Refusing secrets on the command line (visible in ps and shell history). Use the prompt or --stdin, or pass --insecure-argv.");
@@ -228,6 +232,24 @@ export function register(program: Command, ctx: VaultCommandContext): void {
         if (o.json) return io.stdout(JSON.stringify(items, null, 2) + "\n");
         if (items.length === 0) return io.stdout("No secrets.\n");
         io.stdout(items.map(describe).join("\n") + "\n");
+        const cards = items.filter((p) => p.kind === "card").length;
+        if (cards > 0) io.stderr(CARD_NOTICE(cards));
+      }),
+    );
+
+  vault
+    .command("remove-cards")
+    .description("Delete the card records an older version saved (penny-cua no longer stores cards)")
+    .option("--yes", "Do not ask for confirmation")
+    .action(
+      action(async (o: { yes?: boolean }) => {
+        const v = await admin();
+        const cards = (await v.list()).filter((p) => p.kind === "card");
+        if (cards.length === 0) return io.stdout("No saved cards.\n");
+        io.stdout(cards.map(describe).join("\n") + "\n");
+        if (!o.yes && !(await confirm(`Delete ${cards.length} saved card record${cards.length === 1 ? "" : "s"}?`, io.prompt))) return;
+        for (const card of cards) await v.remove(card.id);
+        io.stdout(`Removed ${cards.length} card record${cards.length === 1 ? "" : "s"}.\n`);
       }),
     );
 
@@ -365,6 +387,7 @@ export function register(program: Command, ctx: VaultCommandContext): void {
         await v.unlock();
         const result = await v.importEncrypted(text, await promptHidden("Export passphrase: ", io.prompt), { overwrite: Boolean(o.overwrite) });
         io.stdout(`Imported: ${result.added} added, ${result.replaced} replaced, ${result.skipped} skipped\n`);
+        if (result.cards > 0) io.stderr(`${result.cards} card record${result.cards === 1 ? " was" : "s were"} not imported: penny-cua does not store cards, payments go through Link (penny-cua payments setup).\n`);
       }),
     );
 

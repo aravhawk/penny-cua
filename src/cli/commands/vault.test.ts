@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { configSchema } from "../../config/schema.js";
 import { paths } from "../../config/paths.js";
 import { createVault } from "../../vault/index.js";
+import { plantLegacyCard } from "../../../tests/helpers/legacy-card.js";
 import { memoryKeychain } from "../../../tests/helpers/memory-keychain.js";
 import { register, type CliIO } from "./vault.js";
 
@@ -205,6 +206,62 @@ describe("vault CLI", () => {
     expect(exit).toBe(2);
     await h.run(["import", exportFile], { stdin: "export pass 1\n", env: newEnv });
     expect(out).toMatch(/1 added/);
+  });
+
+  describe("cards", () => {
+    const plant = async (): Promise<string> => {
+      const vault = createVault({ file: paths(home).vaultFile, kdf: { opslimit: 1, memlimit: 8 * 1024 * 1024 }, env: { PENNY_CUA_VAULT_PASSPHRASE: PASS }, keychain: memoryKeychain(), warn: () => {} });
+      return plantLegacyCard(vault, { number: "4242424242424242", cvc: "123" });
+    };
+
+    it("add refuses a card and points to Link", async () => {
+      const h = harness();
+      await h.run(["init", "--method", "keyfile"]);
+      await h.run(["add", "card", "--label", "Visa", "--stdin"], { stdin: "number=4242424242424242" });
+      expect(exit).toBe(1);
+      expect(err).toMatch(/does not store card numbers/);
+      expect(err).toMatch(/penny-cua payments setup/);
+      await h.run(["list"]);
+      expect(out).toBe("No secrets.\n");
+    });
+
+    it("list marks an old card record, prints the notice on stderr and keeps stdout clean", async () => {
+      const h = harness();
+      await h.run(["init", "--method", "keyfile"]);
+      await plant();
+      await h.run(["list"]);
+      expect(out).toContain("[refused: cards go through Link]");
+      expect(out).not.toContain("4242424242424242");
+      expect(err).toMatch(/1 saved card record is no longer usable.*penny-cua vault remove-cards/);
+    });
+
+    it("remove-cards deletes only cards, after confirmation", async () => {
+      const h = harness();
+      await h.run(["init", "--method", "keyfile"]);
+      await h.run(["add", "note", "--label", "keep", "--stdin"], { stdin: "text=hello" });
+      await plant();
+      await h.run(["remove-cards"], { stdin: "n\n" });
+      expect((await listIds()).length).toBe(2);
+      await h.run(["remove-cards", "--yes"]);
+      expect(out).toMatch(/Removed 1 card record\./);
+      await h.run(["list", "--json"]);
+      expect((JSON.parse(out) as { kind: string }[]).map((p) => p.kind)).toEqual(["note"]);
+      await h.run(["remove-cards", "--yes"]);
+      expect(out).toBe("No saved cards.\n");
+    });
+
+    it("import skips cards and says how many", async () => {
+      const h = harness();
+      await h.run(["init", "--method", "keyfile"]);
+      await h.run(["add", "note", "--label", "n", "--stdin"], { stdin: "text=hello" });
+      await plant();
+      const file = join(home, "backup.json");
+      await h.run(["export", file], { stdin: "export pass 1\nexport pass 1\n" });
+      for (const id of await listIds()) await h.run(["rm", "--yes", id]);
+      await h.run(["import", file], { stdin: "export pass 1\n" });
+      expect(out).toMatch(/1 added/);
+      expect(err).toMatch(/1 card record was not imported.*Link/);
+    });
   });
 
   it("status reports protection, and lock explains its scope", async () => {

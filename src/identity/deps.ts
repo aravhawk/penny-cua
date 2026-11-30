@@ -1,3 +1,4 @@
+import type { LinkCli } from "../payments/link-cli.js";
 import { sleep } from "../util/time.js";
 import type { Mailbox } from "./email/types.js";
 import type { CaptchaProvider } from "./captcha/types.js";
@@ -9,6 +10,8 @@ export interface IdentityDeps {
   fetch?: typeof fetch;
   /** Replaces the mailbox built from config.email. */
   mailbox?: Mailbox | undefined;
+  /** Replaces the link-cli wrapper built from config.payments. */
+  link?: LinkCli;
   /** Replaces the providers built from config.captcha.providers. */
   captchaProviders?: CaptchaProvider[];
 }

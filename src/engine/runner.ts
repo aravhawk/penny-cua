@@ -590,7 +590,7 @@ export class TaskRun {
       vault: deps.vault,
       browser: env.driver,
       redactor: this.redactor,
-      ask: (question: NewQuestion): Promise<Answer> => hitl.ask(this.taskId, question),
+      ask: (question: NewQuestion, opts?: { signal?: AbortSignal }): Promise<Answer> => hitl.ask(this.taskId, question, opts),
       saveArtifact: (input) => this.saveArtifact(input),
       log: (level, text) => this.host.emit(this.taskId, { type: "log", level, text }),
       taskDir,

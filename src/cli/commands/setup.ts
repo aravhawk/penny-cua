@@ -17,6 +17,8 @@ import { selfCommand } from "../../util/self.js";
 import { openVaultForCli } from "../../vault/index.js";
 import { serverBaseUrl } from "./token.js";
 import { serviceContext } from "./service.js";
+import { createLinkCli } from "../../payments/factory.js";
+import { setupPayments, type PaymentsSetupResult } from "../../payments/setup.js";
 import { storeVaultPassphrase, vaultToKeyfile } from "./setup-vault.js";
 
 export interface Prompter {
@@ -46,6 +48,10 @@ export interface SetupSteps {
   saveAgent(agent: string): void;
   vault(): Promise<{ initialized: boolean; protection?: string }>;
   createVault(): Promise<boolean>;
+  /** Whether Link is already signed in for payments. */
+  paymentsConnected(): Promise<boolean>;
+  /** Install link-cli if needed and sign in to Link, narrating what the person must do. */
+  setupPayments(): Promise<PaymentsSetupResult>;
   /** Where the service reads PENNY_CUA_VAULT_PASSPHRASE and other secrets from. */
   serviceEnvFile: string;
   serviceSupported: boolean;
@@ -72,6 +78,7 @@ export interface SetupSteps {
 export interface SetupResult {
   agent?: string;
   vault: "kept" | "created" | "skipped" | "failed";
+  payments: "connected" | "pending" | "failed" | "later";
   service: "installed" | "skipped" | "unsupported" | "failed";
   /** How the background service opens the vault; "locked" means it cannot. */
   vaultUnlock?: "service.env" | "keyfile" | "keychain" | "locked";
@@ -217,17 +224,17 @@ async function createClientToken(steps: SetupSteps, port: number): Promise<boole
   return false;
 }
 
-/** First-run wizard: environment, agent and login, vault, remote access, background service. Safe to run again. */
+/** First-run wizard: environment, agent and login, vault, payments, port, remote access, background service. Safe to run again. */
 export async function runSetup(steps: SetupSteps): Promise<SetupResult> {
   const { say, prompt } = steps;
-  const result: SetupResult = { vault: "skipped", service: "skipped", token: false };
+  const result: SetupResult = { vault: "skipped", payments: "later", service: "skipped", token: false };
 
   if (steps.configIssues.length > 0) {
     const blocked = await repairConfig(steps);
     if (blocked) return { ...result, blocked };
   }
 
-  say("1/6 Environment");
+  say("1/7 Environment");
   const problems = steps.problems().filter((r) => r.status === "fail");
   if (problems.length > 0) {
     say(problems.map(show).join("\n"));
@@ -235,7 +242,7 @@ export async function runSetup(steps: SetupSteps): Promise<SetupResult> {
   }
   say("  ✔ Node, agent-browser and Chromium are ready");
 
-  say("2/6 Agent");
+  say("2/7 Agent");
   const agent = await prompt.choose("Which ACP agent should do the work?", steps.agentNames, steps.savedAgent() ?? steps.defaultAgent);
   result.agent = agent;
   const missing = steps.agentProblems(agent).filter((r) => r.status === "fail");
@@ -253,30 +260,40 @@ export async function runSetup(steps: SetupSteps): Promise<SetupResult> {
   steps.saveAgent(agent);
   say(`  ✔ ${agent} starts and is logged in`);
 
-  say("3/6 Vault");
+  say("3/7 Vault");
   let vault = await steps.vault();
   if (vault.initialized) {
     result.vault = "kept";
     say(`  ✔ A vault already exists (protection: ${vault.protection ?? "unknown"})`);
-  } else if (await prompt.confirm("Create an encrypted vault for logins, 2FA seeds and cards?", true)) {
+  } else if (await prompt.confirm("Create an encrypted vault for logins and 2FA seeds?", true)) {
     result.vault = (await steps.createVault()) ? "created" : "failed";
     say(result.vault === "created" ? "  ✔ Vault created" : "  ✘ Vault creation failed; run penny-cua vault init later");
     if (result.vault === "created") vault = await steps.vault();
   } else say("  Skipped. Run penny-cua vault init when you want one.");
 
-  say("4/6 Port");
+  say("4/7 Payments");
+  if (await steps.paymentsConnected()) {
+    result.payments = "connected";
+    say("  ✔ Link is already signed in");
+  } else if ((await prompt.choose("Set up payments with Stripe Link now, or later? (penny-cua never stores a card; every payment is approved in the Link app)", ["now", "later"], "later")) === "now") {
+    const linked = await steps.setupPayments();
+    result.payments = linked.status;
+    if (linked.status !== "connected") say(`  ✘ ${linked.detail ?? "Payments are not set up."}\n    penny-cua payments setup tries again any time.`);
+  } else say("  Later. Run penny-cua payments setup any time; tasks will not offer payments until then.");
+
+  say("5/7 Port");
   const chosen = await choosePort(steps);
   if ("blocked" in chosen) return { ...result, blocked: chosen.blocked };
   result.port = chosen.port;
 
-  say("5/6 Other agents");
+  say("6/7 Other agents");
   if (await prompt.confirm("Create a token so another agent (Claude Code, Cursor, ...) can hand tasks to penny-cua?", false)) {
     await askPublicUrl(steps);
     result.token = await createClientToken(steps, chosen.port);
     if (!result.token) say("  No token created. penny-cua token create <name> makes one later.");
   } else say("  Skipped. penny-cua token create <name> makes one later.");
 
-  say("6/6 Background service");
+  say("7/7 Background service");
   if (!steps.serviceSupported) {
     result.service = "unsupported";
     say("  Not supported on this system; run penny-cua serve under your own process manager.");
@@ -401,6 +418,8 @@ export function register(program: Command, load: () => LoadedConfig): void {
             const self = selfCommand(["vault", "init"]);
             return spawnSync(self.command, self.args, { stdio: "inherit", env: childEnv }).status === 0;
           },
+          paymentsConnected: async () => (await createLinkCli(config).authStatus().catch(() => ({ authenticated: false }))).authenticated,
+          setupPayments: () => setupPayments({ config, say: (text) => console.log(text) }),
           keychainReachable,
           storeVaultPassphrase: (passphrase) => storeVaultPassphrase({ vaultFile: paths.vaultFile, envFile: join(paths.home, "service.env") }, passphrase),
           vaultToKeyfile: (passphrase) => vaultToKeyfile({ vaultFile: paths.vaultFile }, passphrase),

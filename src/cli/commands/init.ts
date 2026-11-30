@@ -30,6 +30,6 @@ export function register(program: Command, load: () => LoadedConfig): void {
       };
       if (o.headless) starter.browser = { headless: true };
       writeConfigFile(location, starter);
-      console.log(`Wrote ${location}\n\nNext steps:\n  1. Log in to your agent (Command Code: cmd login)\n  2. penny-cua doctor --probe\n  3. penny-cua run "open example.com and tell me the heading"\n  4. penny-cua vault init   # to store logins, TOTP seeds and cards\n`);
+      console.log(`Wrote ${location}\n\nNext steps:\n  1. Log in to your agent (Command Code: cmd login)\n  2. penny-cua doctor --probe\n  3. penny-cua run "open example.com and tell me the heading"\n  4. penny-cua vault init   # to store logins and TOTP seeds\n`);
     });
 }

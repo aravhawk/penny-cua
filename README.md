@@ -26,7 +26,7 @@ npm i -g penny-cua
 # git clone https://github.com/aravhawk/penny-cua && cd penny-cua
 # pnpm install --frozen-lockfile && pnpm build && pnpm link --global
 npm i -g command-code && cmd login
-penny-cua setup                # checks the machine, the agent login, creates a vault, picks a free port, installs the service
+penny-cua setup                # checks the machine, the agent login, creates a vault, offers Stripe Link payments, picks a free port, installs the service
 penny-cua run "Open news.ycombinator.com and return the top 3 titles as JSON"
 ```
 
@@ -69,7 +69,21 @@ penny-cua vault add login --label GitHub --site github.com    # hidden prompts; 
 ```
 
 Saved logins sign in automatically, TOTP codes come from the vault, email codes and links are read over IMAP or Gmail, new accounts get a generated password saved before it is used,
-and card details are filled only after you approve the page's final total. Details and the captcha ladder are in [docs/IDENTITY.md](docs/IDENTITY.md).
+and new accounts get a generated password saved before it is used. Details and the captcha ladder are in [docs/IDENTITY.md](docs/IDENTITY.md).
+
+## Payments
+
+penny-cua never stores a card number. Checkouts are paid with one-time virtual cards from [Link](https://link.com) by Stripe, through Stripe's open-source [`@stripe/link-cli`](https://github.com/stripe/link-cli) (MIT, installed from npm, not bundled). This project is not affiliated with or endorsed by Stripe.
+
+```bash
+penny-cua payments setup     # installs link-cli if needed, signs in with payment access only, shows a URL and a phrase to confirm
+penny-cua payments status    # signed in? spend limits left?
+penny-cua payments logout
+```
+
+`penny-cua setup` asks whether to do this now or later; later is fine. When the agent reaches a checkout it calls `request_payment` with the amount, currency, merchant and cart items. penny-cua then creates the Link request itself, asks you in the Link app (the question also goes to the calling agent, Telegram and Discord with the approval link) and waits for Link to report it approved. A chat reply cannot approve a payment, only cancel it. After approval penny-cua fetches the one-time card into a private file, re-checks that the page total is within 0.5% of what you approved, types the card into that merchant's page only, and deletes the file. The agent and the model never see the number. Clicking the final buy button needs a separate permission in the same approval.
+
+Link's limits apply: US and Canadian accounts, $500 per payment and $500 a day, one-time cards. `payments.test` makes Link issue test cards that charge nothing. Cards saved by an older version are refused; `penny-cua vault remove-cards` deletes them. Details: [docs/IDENTITY.md](docs/IDENTITY.md#payments).
 
 ## Configuration
 

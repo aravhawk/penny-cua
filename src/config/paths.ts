@@ -20,6 +20,10 @@ export function paths(home: string) {
     logsDir: join(home, "logs"),
     runDir: join(home, "run"),
     skillsDir: join(home, "skills"),
+    paymentsDir: join(home, "payments"),
+    linkAuthFile: join(home, "payments", "link-auth.json"),
+    linkInstallDir: join(home, "payments", "link"),
+    linkBinary: join(home, "payments", "link", "node_modules", ".bin", "link-cli"),
   } as const;
 }
 export type Paths = ReturnType<typeof paths>;

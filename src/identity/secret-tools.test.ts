@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FAKE_TOTP_SEED, fake } from "../../tests/helpers/fake.js";
+import { plantLegacyCard } from "../../tests/helpers/legacy-card.js";
 import { makeTestContext, textOf, type TestContext } from "../../tests/helpers/identity.js";
 import type { IdentityDeps } from "./deps.js";
 import { createIdentityTools } from "./tools.js";
@@ -33,7 +34,7 @@ describe("vault_search", () => {
     await setup();
     expect(textOf(await t.run("vault_search", { site: "gist.github.com" }))).toContain("GitHub");
     expect(textOf(await t.run("vault_search", { query: "git" }))).toContain("GitHub");
-    expect(textOf(await t.run("vault_search", { kind: "card" }))).toMatch(/No saved secrets/);
+    expect(textOf(await t.run("vault_search", { kind: "card" }))).toMatch(/Invalid arguments: kind/);
     t.driver.pageUrl = "https://nowhere.test/";
     expect(textOf(await t.run("vault_search", {}))).toMatch(/generate_secret.*ask_human/);
   });
@@ -99,8 +100,9 @@ describe("fill_secret", () => {
     expect(textOf(await t.run("fill_secret", { secret_id: "sec_nope", field: "password", selector: "#pass" }))).toMatch(/No secret with id/);
     expect(textOf(await t.run("fill_secret", { secret_id: id, field: "cvc", selector: "#pass" }))).toMatch(/no field "cvc".*username, password, totp/);
     expect(textOf(await t.run("fill_secret", { secret_id: id, field: "totp", selector: "#pass" }))).toMatch(/use fill_totp|Use fill_totp/);
-    const card = await t.vault.add({ kind: "card", label: "Visa", fields: { number: "4242424242424242", cvc: "123" } });
-    expect(textOf(await t.run("fill_secret", { secret_id: card.id, field: "number", selector: "#pass" }))).toMatch(/fill_card/);
+    const card = await plantLegacyCard(t.vault, { number: "4242424242424242", cvc: "123" });
+    expect(textOf(await t.run("fill_secret", { secret_id: card, field: "number", selector: "#pass" }))).toMatch(/request_payment/);
+    expect(textOf(await t.run("vault_search", { query: "Visa" }))).toMatch(/No saved secrets/);
     expect(t.driver.callsTo("fill")).toEqual([]);
   });
 

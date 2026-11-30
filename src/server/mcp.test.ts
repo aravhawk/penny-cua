@@ -250,6 +250,20 @@ describe("vault tools and scope gating", () => {
     });
   });
 
+  it("never lists a card record an older version saved, and refuses to add one", async () => {
+    ts.vault.entries.set("sec_oldcard", { id: "sec_oldcard", kind: "card", label: "Old Visa", fields: ["number"], hints: { number: "•••• 4242" }, tags: [], createdAt: "x", updatedAt: "x" });
+    await withClient(ts.token("writer2", ["vault:read", "vault:write"]), async (c) => {
+      const listed = await c.callTool({ name: "vault_list", arguments: {} });
+      expect(textOf(listed)).not.toContain("Old Visa");
+      expect(jsonOf<{ entries: Array<{ kind: string }> }>(listed).entries.some((e) => e.kind === "card")).toBe(false);
+      const add = await c.callTool({ name: "vault_add", arguments: { kind: "card", label: "Visa", fields: { number: "4242424242424242" } } }).catch((e: unknown) => e);
+      expect(add instanceof Error || (add as { isError?: boolean }).isError).toBeTruthy();
+      const list = (await c.listTools()).tools.find((x) => x.name === "vault_list");
+      expect(JSON.stringify(list?.inputSchema)).not.toContain("card");
+    });
+    ts.vault.entries.delete("sec_oldcard");
+  });
+
   it("vault:write can add (preview only) and remove", async () => {
     await withClient(ts.token("writer", ["vault:read", "vault:write"]), async (c) => {
       const names = (await c.listTools()).tools.map((t) => t.name).sort();

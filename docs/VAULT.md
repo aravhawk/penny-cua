@@ -1,6 +1,6 @@
 # Vault and identity tools
 
-penny-cua keeps passwords, TOTP seeds, cards and API keys in a local encrypted vault. The cheap agent that drives the browser never sees a stored value: it calls tools that type the secret for it. This document describes the file format, what the vault does and does not protect against, how the master key is held on each OS, and how to back up and restore it.
+penny-cua keeps passwords, TOTP seeds and API keys in a local encrypted vault. The cheap agent that drives the browser never sees a stored value: it calls tools that type the secret for it. This document describes the file format, what the vault does and does not protect against, how the master key is held on each OS, and how to back up and restore it.
 
 ## Format (version 1)
 
@@ -58,10 +58,10 @@ Does **not** protect against: malware or another process running as you, root on
 
 Agent-facing safeguards:
 
-- `fill_secret`, `fill_totp`, `sign_in` and `fill_card` refuse when the page host is not the secret's saved site (or a subdomain), which stops look-alike phishing pages.
+- `fill_secret`, `fill_totp` and `sign_in` refuse when the page host is not the secret's saved site (or a subdomain), which stops look-alike phishing pages.
 - Selectors are checked to be real, enabled text inputs before anything is typed (CSS selectors only; `@refs` are validated by the driver).
-- TOTP seeds and card numbers cannot be typed with `fill_secret`.
-- Payments need a person's approval bound to amount, currency and merchant host; it is single-use, expires in 10 minutes, and the page total is re-read before the card is typed.
+- TOTP seeds cannot be typed with `fill_secret`.
+- The vault does not store cards. A card record saved by an older version is refused by every tool; `penny-cua vault remove-cards` deletes it. Payments go through Stripe Link and need a person's approval in the Link app ([IDENTITY.md](IDENTITY.md#payments)).
 - Email codes and links are returned to the agent in clear text because they are short-lived and low value. The mailbox credentials stay inside the daemon.
 - The redactor ignores values shorter than 4 characters (3-digit CVCs); those are never returned by any tool anyway.
 
@@ -93,6 +93,6 @@ Secrets are never accepted as flags unless you pass `--insecure-argv` with `--se
 | `sign_in` | username + password (+ code) for a site in one call |
 | `get_email_code` / `get_email_link` | poll IMAP or Gmail (`config.email`) for codes and magic links |
 | `solve_captcha` | detect, guide the agent, paid provider with spend cap, then a person |
-| `request_payment` / `fill_card` | approved, single-use card fill |
+| `request_payment` / `fill_payment_card` | Link approval, then a one-time card typed by the daemon (no vault involved) |
 
 **Captcha providers** (`config.captcha.providers`: capsolver, 2captcha, anticaptcha, custom CapSolver-compatible URL) are implemented from each service's public JSON API and tested against mocked HTTP only; they have not been run against the live services. Token injection works for sites that read the response field or use a callback; reCAPTCHA v3/Enterprise, Arkose, and Cloudflare full-page challenges frequently reject injected tokens.

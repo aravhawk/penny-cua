@@ -148,6 +148,17 @@ const emailConfig = z.object({
   gmail: z.object({ clientId: secretRef, clientSecret: secretRef, refreshToken: secretRef, user: z.string().default("me") }).optional(),
 });
 
+const paymentsConfig = z.object({
+  /** Path of the link-cli binary. Default: penny-cua's own install, else link-cli on PATH. */
+  linkCli: z.string().optional(),
+  /** Create testmode spend requests: Link returns test cards and nothing is charged. */
+  test: z.boolean().default(false),
+  /** How long a person has to approve a payment in Link. Link's own window is 30 minutes. */
+  /** Tell Link whether a payment worked, was blocked or was abandoned (domain and outcome only). */
+  reportOutcomes: z.boolean().default(false),
+  approvalTimeoutSec: z.number().int().min(30).max(1800).default(1800),
+});
+
 const scheduleConfig = z.object({
   /** DeepSeek peak windows are 01-04 and 06-10 UTC on weekdays; off-peak is cheaper. */
   offPeak: z
@@ -200,6 +211,7 @@ export const configSchema = z.object({
   notifiers: notifierConfig.default({}),
   captcha: captchaConfig.default(captchaConfig.parse({})),
   email: emailConfig.default({}),
+  payments: paymentsConfig.default(paymentsConfig.parse({})),
   schedule: scheduleConfig.default(scheduleConfig.parse({})),
   callbacks: callbackConfig.default(callbackConfig.parse({})),
   /** The daemon updates itself between tasks and restarts. Set false to update by hand with `penny-cua update`. */

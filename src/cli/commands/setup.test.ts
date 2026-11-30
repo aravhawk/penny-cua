@@ -39,6 +39,8 @@ function steps(over: Partial<SetupSteps> = {}, answers: { confirm?: boolean[]; a
       saveAgent: (a) => saved.push(a),
       vault: async () => ({ initialized: false }),
       createVault: async () => (actions.push("vault"), true),
+      paymentsConnected: async () => false,
+      setupPayments: async () => (actions.push("payments"), { status: "connected" }),
       serviceEnvFile: "/home/pi/.penny-cua/service.env",
       keychainReachable: false,
       storeVaultPassphrase: async (p) => (actions.push(`env:${p}`), p === "right-pass" ? undefined : "That passphrase does not open the vault."),
@@ -55,6 +57,39 @@ function steps(over: Partial<SetupSteps> = {}, answers: { confirm?: boolean[]; a
     },
   };
 }
+
+describe("runSetup payments step", () => {
+  it("is skipped by default and says how to do it later", async () => {
+    const t = steps();
+    const result = await runSetup(t.steps);
+    expect(result.payments).toBe("later");
+    expect(t.actions).not.toContain("payments");
+    expect(t.said.join("\n")).toMatch(/4\/7 Payments\n {2}Later. Run penny-cua payments setup any time/);
+  });
+
+  it("sets up Link when the person says now", async () => {
+    const t = steps({}, { choose: { "Stripe Link": "now" } });
+    const result = await runSetup(t.steps);
+    expect(result.payments).toBe("connected");
+    expect(t.actions).toEqual(["vault", "payments", "service"]);
+  });
+
+  it("keeps going and explains how to retry when Link sign-in does not finish", async () => {
+    const t = steps({ setupPayments: async () => ({ status: "pending", detail: "Not confirmed yet." }) }, { choose: { "Stripe Link": "now" } });
+    const result = await runSetup(t.steps);
+    expect(result.payments).toBe("pending");
+    expect(result.service).toBe("installed");
+    expect(t.said.join("\n")).toMatch(/Not confirmed yet.\n {4}penny-cua payments setup tries again/);
+  });
+
+  it("does not ask when Link is already signed in", async () => {
+    const t = steps({ paymentsConnected: async () => true });
+    const result = await runSetup(t.steps);
+    expect(result.payments).toBe("connected");
+    expect(t.said.join("\n")).toContain("Link is already signed in");
+    expect(t.actions).not.toContain("payments");
+  });
+});
 
 describe("runSetup", () => {
   it("walks through agent, vault and service and leaves out the token unless asked", async () => {

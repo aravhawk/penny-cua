@@ -1,11 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { configSchema } from "../config/schema.js";
 import { paths } from "../config/paths.js";
-import { checkAgent, checkPort, checkRuntime, checkServer, checkService, checkVaultForService, formatDoctor, probeAgent, runDoctor } from "./checks.js";
+import { makeFakeLink, type FakeLink } from "../../tests/helpers/link.js";
+import { LinkCli } from "../payments/link-cli.js";
+import { checkAgent, checkPayments, checkPort, checkRuntime, checkServer, checkService, checkVaultForService, formatDoctor, probeAgent, runDoctor } from "./checks.js";
 import { clearHttpState, writeHttpState } from "../service/http-state.js";
 import { mkdirSync, writeFileSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 describe("doctor", () => {
   it("runtime check passes on supported Node", () => {
@@ -121,6 +123,50 @@ createInterface({ input: process.stdin }).on("line", (l) => {
     it("warns for a keychain vault on Linux only", () => {
       expect(checkVaultForService(setup("keychain"), true, "linux")[0]).toMatchObject({ status: "warn" });
       expect(checkVaultForService(setup("keychain"), true, "darwin")).toEqual([]);
+    });
+  });
+
+  describe("payments", () => {
+    let fl: FakeLink | undefined;
+    afterEach(() => fl?.cleanup());
+    const home = () => paths(mkdtempSync(join(tmpdir(), "doc-pay-")));
+    const withSession = (p: ReturnType<typeof paths>) => {
+      mkdirSync(dirname(p.linkAuthFile), { recursive: true });
+      writeFileSync(p.linkAuthFile, "{}");
+    };
+
+    it("stays quiet and informational until payments are set up", async () => {
+      const [res, ...rest] = await checkPayments(configSchema.parse({}), home());
+      expect(res).toMatchObject({ id: "payments", status: "info" });
+      expect(res?.detail).toMatch(/penny-cua payments setup/);
+      expect(rest).toEqual([]);
+    });
+
+    it("shows the login and the limits left", async () => {
+      const p = home();
+      withSession(p);
+      fl = makeFakeLink();
+      const [res] = await checkPayments(configSchema.parse({ payments: { test: true } }), p, fl.cli);
+      expect(res).toMatchObject({ status: "pass" });
+      expect(res?.detail).toBe("signed in (link-cli 1.6.0); 500.00 per payment, 500.00 left today; test mode, nothing is charged");
+    });
+
+    it("warns when link-cli is missing, signed out or the account is outside the US and Canada", async () => {
+      const p = home();
+      withSession(p);
+      const gone = new LinkCli({ binary: "/nonexistent/link-cli", authFile: p.linkAuthFile });
+      expect(await checkPayments(configSchema.parse({}), p, gone)).toMatchObject([{ status: "warn", fix: "penny-cua payments setup" }]);
+      fl = makeFakeLink({ authenticated: false });
+      expect((await checkPayments(configSchema.parse({}), p, fl.cli))[0]).toMatchObject({ status: "warn", detail: expect.stringContaining("not signed in") });
+      fl.patch({ authenticated: true, userInfo: { address: { country: "fr" } } });
+      const results = await checkPayments(configSchema.parse({}), p, fl.cli);
+      expect(results.map((r) => r.id)).toEqual(["payments", "payments-country"]);
+      expect(results[1]?.detail).toMatch(/this account is in FR/);
+    });
+
+    it("is part of the full doctor run", async () => {
+      const results = await runDoctor({ config: configSchema.parse({}), paths: home() }, () => ({ command: "definitely-not-a-real-binary", args: [] }));
+      expect(results.some((r) => r.id === "payments")).toBe(true);
     });
   });
 });

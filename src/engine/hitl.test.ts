@@ -131,3 +131,41 @@ describe("validateAnswer", () => {
     expect(() => validateAnswer({ ...base, kind: "text" }, { value: "x".repeat(5000) })).toThrow(/longer/);
   });
 });
+
+describe("HitlBroker withdrawn questions", () => {
+  it("rejects a question whose signal aborts and returns the task to running", async () => {
+    const { task, broker } = setup();
+    const ac = new AbortController();
+    const pending = broker.ask("task_1", { kind: "payment", prompt: "pay", payment: { amount: "1", currency: "USD" } }, { signal: ac.signal });
+    const assertion = expect(pending).rejects.toBeInstanceOf(QuestionCancelledError);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(task.status).toBe("waiting_input");
+    ac.abort();
+    await assertion;
+    expect(task.status).toBe("running");
+    expect(task.pendingQuestion).toBeUndefined();
+    expect(broker.pendingQuestion("task_1")).toBeUndefined();
+  });
+
+  it("does not open a question when the signal is already aborted, and lets the next one through", async () => {
+    const { asked, broker } = setup();
+    const ac = new AbortController();
+    ac.abort();
+    await expect(broker.ask("task_1", { kind: "text", prompt: "never" }, { signal: ac.signal })).rejects.toBeInstanceOf(QuestionCancelledError);
+    expect(asked).toHaveLength(0);
+    const next = broker.ask("task_1", { kind: "text", prompt: "later" });
+    await vi.advanceTimersByTimeAsync(0);
+    broker.answer("task_1", asked[0]?.id ?? "", { value: "ok" });
+    await expect(next).resolves.toEqual({ value: "ok" });
+  });
+
+  it("ignores an abort that arrives after the answer", async () => {
+    const { asked, broker } = setup();
+    const ac = new AbortController();
+    const pending = broker.ask("task_1", { kind: "text", prompt: "x" }, { signal: ac.signal });
+    await vi.advanceTimersByTimeAsync(0);
+    broker.answer("task_1", asked[0]?.id ?? "", { value: "fine" });
+    ac.abort();
+    await expect(pending).resolves.toEqual({ value: "fine" });
+  });
+});

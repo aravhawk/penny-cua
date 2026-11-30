@@ -60,16 +60,16 @@ export function createSecretTools(ctx: RunnerContext, rawDeps?: IdentityDeps): T
   const vaultSearch = defineTool(ctx, {
     name: "vault_search",
     description:
-      "Find saved logins/cards/keys. Returns ids, labels and masked hints only, never secret values. Omit site and query to search the current page's site.",
+      "Find saved logins/keys. Returns ids, labels and masked hints only, never secret values. Omit site and query to search the current page's site.",
     input: {
       site: z.string().optional().describe("Hostname or URL, e.g. github.com. Matches parent domains."),
       query: z.string().optional().describe("Text to match in label, site or tags."),
-      kind: z.enum(["login", "totp", "card", "api_key", "note", "generic"]).optional(),
+      kind: z.enum(["login", "totp", "api_key", "note", "generic"]).optional(),
     },
     async run({ site, query, kind }) {
       await redactionsReady;
       const target = site ?? (query ? undefined : await currentHost(browser));
-      const found = await vault.list({ ...(target ? { site: target } : {}), ...(query ? { query } : {}), ...(kind ? { kind } : {}) });
+      const found = (await vault.list({ ...(target ? { site: target } : {}), ...(query ? { query } : {}), ...(kind ? { kind } : {}) })).filter((p) => p.kind !== "card");
       if (found.length === 0) {
         return textResult(`No saved secrets match${target ? " " + target : ""}. If you need an account here, create one and use generate_secret first; for a code only a person can read, use ask_human.`, { secrets: [] });
       }
@@ -90,7 +90,7 @@ export function createSecretTools(ctx: RunnerContext, rawDeps?: IdentityDeps): T
     },
     async run({ secret_id, field, selector, submit, mode }) {
       const preview = await load(secret_id);
-      if (preview.kind === "card") throw new ToolFailure("Cards are filled only with request_payment then fill_card.");
+      if (preview.kind === "card") throw new ToolFailure("penny-cua does not store cards. At checkout call request_payment; the daemon pays with a one-time Link card.");
       if (NEVER_FILL_PLAIN.has(field)) throw new ToolFailure("One-time-code seeds are never typed into pages. Use fill_totp.");
       await fillField(preview, field, selector, mode ?? "fill");
       if (submit) await browser.press("Enter");
