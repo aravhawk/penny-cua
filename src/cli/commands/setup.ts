@@ -25,8 +25,8 @@ export interface Prompter {
   confirm(question: string, fallback: boolean): Promise<boolean>;
   choose(question: string, options: string[], fallback: string): Promise<string>;
   text(question: string, fallback: string): Promise<string>;
-  /** Ask for a secret without echoing it; an empty answer means "not now". */
-  secret(question: string): Promise<string>;
+  /** Ask for a secret without echoing it; undefined means the person cancelled (Ctrl-C or no terminal). */
+  secret(question: string): Promise<string | undefined>;
 }
 
 /** Everything the wizard touches, so it can be run against fakes. */
@@ -47,7 +47,8 @@ export interface SetupSteps {
   savedAgent(): string | undefined;
   saveAgent(agent: string): void;
   vault(): Promise<{ initialized: boolean; protection?: string }>;
-  createVault(): Promise<boolean>;
+  /** Create the vault; when setup chose its passphrase, hand it back so the service step need not ask again. */
+  createVault(): Promise<{ created: boolean; passphrase?: string }>;
   /** Whether Link is already signed in for payments. */
   paymentsConnected(): Promise<boolean>;
   /** Install link-cli if needed and sign in to Link, narrating what the person must do. */
@@ -177,7 +178,7 @@ async function choosePort(steps: SetupSteps): Promise<{ port: number } | { block
 }
 
 /** A background service cannot type a passphrase or (usually) reach the OS keychain: make sure it can open the vault, or say plainly that it cannot. */
-async function prepareVault(steps: SetupSteps, protection: string | undefined): Promise<NonNullable<SetupResult["vaultUnlock"]>> {
+async function prepareVault(steps: SetupSteps, protection: string | undefined, known: string | undefined): Promise<NonNullable<SetupResult["vaultUnlock"]>> {
   if (protection === "keyfile" || protection === undefined) return "keyfile";
   if (protection === "keychain" && steps.keychainReachable) return "keychain";
   const { say, prompt } = steps;
@@ -190,14 +191,27 @@ async function prepareVault(steps: SetupSteps, protection: string | undefined): 
   const options = passphrase ? ["service.env", "keyfile", "leave"] : ["keyfile", "leave"];
   const choice = await prompt.choose("How should the service open the vault?", options, passphrase ? "service.env" : "leave");
   if (choice === "leave") return locked();
+  const apply = (answer: string): Promise<string | undefined> => (choice === "service.env" ? steps.storeVaultPassphrase(answer) : steps.vaultToKeyfile(passphrase ? answer : undefined));
+  const done = (): NonNullable<SetupResult["vaultUnlock"]> => {
+    say(choice === "service.env" ? `  ✔ Passphrase saved to ${steps.serviceEnvFile} (mode 600); the service reads it at start` : "  ✔ The vault now opens with a key file.\n  ! That key file sits next to the vault: anyone who can read your home directory can open it.");
+    return choice === "service.env" ? "service.env" : "keyfile";
+  };
+  if (known !== undefined && !(await apply(known))) return done();
   for (let attempt = 0; attempt < MAX_TRIES; attempt++) {
-    const answer = passphrase ? await prompt.secret("Vault passphrase (Enter to skip)") : "";
-    if (passphrase && !answer) return locked();
-    const problem = choice === "service.env" ? await steps.storeVaultPassphrase(answer) : await steps.vaultToKeyfile(passphrase ? answer : undefined);
-    if (!problem) {
-      say(choice === "service.env" ? `  ✔ Passphrase saved to ${steps.serviceEnvFile} (mode 600); the service reads it at start` : "  ✔ The vault now opens with a key file.\n  ! That key file sits next to the vault: anyone who can read your home directory can open it.");
-      return choice === "service.env" ? "service.env" : "keyfile";
+    let answer = "";
+    if (passphrase) {
+      for (;;) {
+        const typed = await prompt.secret("Vault passphrase (type skip or press Ctrl-C to leave the vault locked)");
+        if (typed === undefined || typed.trim().toLowerCase() === "skip") return locked();
+        if (typed) {
+          answer = typed;
+          break;
+        }
+        say("  A passphrase is needed for the service to open the vault. Type it, or type skip to leave the vault locked.");
+      }
     }
+    const problem = await apply(answer);
+    if (!problem) return done();
     say(`  ✘ ${problem}`);
   }
   return locked();
@@ -262,11 +276,15 @@ export async function runSetup(steps: SetupSteps): Promise<SetupResult> {
 
   say("3/7 Vault");
   let vault = await steps.vault();
+  let createdPassphrase: string | undefined;
   if (vault.initialized) {
     result.vault = "kept";
     say(`  ✔ A vault already exists (protection: ${vault.protection ?? "unknown"})`);
   } else if (await prompt.confirm("Create an encrypted vault for logins and 2FA seeds?", true)) {
-    result.vault = (await steps.createVault()) ? "created" : "failed";
+    say("  The background service starts without you at the keyboard, so it will need this vault unlocked; setup asks how to do that before it installs the service.");
+    const created = await steps.createVault();
+    createdPassphrase = created.passphrase;
+    result.vault = created.created ? "created" : "failed";
     say(result.vault === "created" ? "  ✔ Vault created" : "  ✘ Vault creation failed; run penny-cua vault init later");
     if (result.vault === "created") vault = await steps.vault();
   } else say("  Skipped. Run penny-cua vault init when you want one.");
@@ -299,7 +317,7 @@ export async function runSetup(steps: SetupSteps): Promise<SetupResult> {
     say("  Not supported on this system; run penny-cua serve under your own process manager.");
   } else if (await prompt.confirm("Install the service so penny-cua runs headless in the background and starts at boot?", true)) {
     try {
-      if (vault.initialized) result.vaultUnlock = await prepareVault(steps, vault.protection);
+      if (vault.initialized) result.vaultUnlock = await prepareVault(steps, vault.protection, createdPassphrase);
       const installed = await steps.installService();
       result.service = "installed";
       say(`  ✔ Service ${installed.running ? "running" : "installed"} (${installed.unitFile})`);
@@ -345,9 +363,15 @@ function readlinePrompter(): Prompter & { close(): void } {
     async secret(question) {
       process.stderr.write(`${question}: `);
       muted = true;
+      const cancel = new AbortController();
+      const onSigint = (): void => cancel.abort();
+      rl.once("SIGINT", onSigint);
       try {
-        return await rl.question("");
+        return await rl.question("", { signal: cancel.signal });
+      } catch {
+        return undefined;
       } finally {
+        rl.off("SIGINT", onSigint);
         muted = false;
         process.stderr.write("\n");
       }
@@ -360,7 +384,7 @@ const acceptDefaults: Prompter = {
   confirm: async (_question, fallback) => fallback,
   choose: async (_question, _options, fallback) => fallback,
   text: async (_question, fallback) => fallback,
-  secret: async () => "",
+  secret: async () => undefined,
 };
 
 export function register(program: Command, load: () => LoadedConfig): void {
@@ -416,7 +440,18 @@ export function register(program: Command, load: () => LoadedConfig): void {
           },
           createVault: async () => {
             const self = selfCommand(["vault", "init"]);
-            return spawnSync(self.command, self.args, { stdio: "inherit", env: childEnv }).status === 0;
+            const askFirst = prompter !== undefined && !(await openVaultForCli({ paths }).info()).keychain && !process.env["PENNY_CUA_VAULT_PASSPHRASE"];
+            let passphrase: string | undefined;
+            for (let attempt = 0; askFirst && attempt < MAX_TRIES && passphrase === undefined; attempt++) {
+              const first = await prompter.secret("New vault passphrase (at least 8 characters)");
+              if (first === undefined) break;
+              if (first.length < 8) console.error("  Passphrase must be at least 8 characters");
+              else if ((await prompter.secret("Repeat passphrase")) === first) passphrase = first;
+              else console.error("  Passphrases do not match");
+            }
+            const env = passphrase === undefined ? childEnv : { ...childEnv, PENNY_CUA_VAULT_PASSPHRASE: passphrase };
+            const created = spawnSync(self.command, self.args, { stdio: "inherit", env }).status === 0;
+            return { created, ...(created && passphrase !== undefined ? { passphrase } : {}) };
           },
           paymentsConnected: async () => (await createLinkCli(config).authStatus().catch(() => ({ authenticated: false }))).authenticated,
           setupPayments: () => setupPayments({ config, say: (text) => console.log(text) }),
