@@ -46,7 +46,7 @@ function describeEvent(e: TaskEvent): string {
     case "artifact":
       return `artifact ${e.artifact.id} ${e.artifact.name} (${e.artifact.bytes} bytes)`;
     case "usage":
-      return `usage $${e.usage.costUsd.toFixed(4)} ${e.usage.totalTokens} tokens ${e.usage.steps} steps`;
+      return `usage $${e.usage.costUsd.toFixed(4)} ${e.usage.totalTokens} tokens ${e.usage.steps} steps ${e.usage.turns} turns`;
     case "log":
       return `${e.level}: ${e.text}`;
   }
@@ -96,7 +96,7 @@ export function register(program: Command, ctx: TasksCommandContext): void {
     .action((id: string, opts: { json?: boolean }) => {
       const task = requireTask(store().store, id);
       if (opts.json) return console.log(JSON.stringify(withoutSecret(task), null, 2));
-      console.log(`${task.id}  ${task.status}  agent=${task.agent}  cost=$${task.usage.costUsd.toFixed(4)} (${task.usage.costSource})  steps=${task.usage.steps}`);
+      console.log(`${task.id}  ${task.status}  agent=${task.agent}  cost=$${task.usage.costUsd.toFixed(4)} (${task.usage.costSource})  steps=${task.usage.steps}  turns=${task.usage.turns}  actions=${task.usage.actions}`);
       console.log(`prompt:   ${task.spec.prompt}`);
       if (task.lastActivity) console.log(`activity: ${task.lastActivity}`);
       if (task.pendingQuestion) console.log(`QUESTION [${task.pendingQuestion.id}] (${task.pendingQuestion.kind}): ${task.pendingQuestion.prompt}`);

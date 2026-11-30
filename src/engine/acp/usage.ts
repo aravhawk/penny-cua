@@ -49,6 +49,9 @@ export class UsageMeter {
   private lastCostUsd = 0;
   private steps = 0;
   private toolCalls = 0;
+  private turns = 0;
+  private extraActions = 0;
+  private readonly running = new Set<string>();
   private cumulativeSessionCost: number | undefined;
 
   constructor(
@@ -56,11 +59,23 @@ export class UsageMeter {
     private readonly costBaselineUsd = 0,
   ) {}
 
-  /** Count one tool call (= one step). */
-  toolCall(): number {
+  /** Count one tool call (= one step). A call that starts while none is running begins a new turn. */
+  toolCall(id?: string): number {
+    if (this.running.size === 0) this.turns += 1;
+    if (id !== undefined) this.running.add(id);
     this.toolCalls += 1;
     this.steps += 1;
     return this.steps;
+  }
+
+  /** A tool call finished, so the next one starts a new turn. */
+  toolDone(id: string): void {
+    this.running.delete(id);
+  }
+
+  /** Actions a batch call ran beyond the call itself. */
+  addActions(extra: number): void {
+    this.extraActions += Math.max(0, extra);
   }
 
   agentText(chars: number): void {
@@ -118,6 +133,8 @@ export class UsageMeter {
       costSource,
       steps: this.steps,
       toolCalls: this.toolCalls,
+      turns: this.turns,
+      actions: this.toolCalls + this.extraActions,
     };
   }
 

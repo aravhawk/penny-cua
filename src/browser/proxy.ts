@@ -4,6 +4,7 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult, type Tool } from "@modelcontextprotocol/sdk/types.js";
 import type { ResolvedBinary } from "./binary.js";
+import { BATCH_TOOL, BATCH_TOOLS, FORM_TOOL, runBatch, runFillForm, type SnapshotMemory } from "./batch.js";
 import { allowedArguments, compactSnapshot, leanTools } from "./lean.js";
 import { VERSION } from "../version.js";
 
@@ -20,6 +21,17 @@ export function rpcRedactor(endpoint: string, token: string, fetchImpl: typeof f
     });
     if (!res.ok) throw new Error(`redact RPC failed: ${res.status}`);
     return ((await res.json()) as { text: string }).text;
+  };
+}
+
+/** Tell the daemon how many extra actions a batch ran, so usage can show actions per turn. */
+export function rpcActions(endpoint: string, token: string, fetchImpl: typeof fetch = fetch): (extra: number) => Promise<void> {
+  return async (extra) => {
+    await fetchImpl(new URL("/actions", endpoint), {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ extra }),
+    });
   };
 }
 
@@ -54,6 +66,8 @@ export interface ProxyOptions {
   upstream: ResolvedBinary;
   upstreamArgs: string[];
   redact: RedactFn;
+  /** Told how many extra actions each batch call ran beyond the call itself. */
+  onActions?: (extra: number) => Promise<void>;
   /** Add `human: true` to clicks so pointer movement looks like a person's. */
   humanize?: boolean;
   /** Offer only the lean tool set with terse descriptions (default true). */
@@ -84,21 +98,33 @@ export async function runBrowserProxy(opts: ProxyOptions): Promise<void> {
   } while (cursor);
 
   const lean = opts.lean !== false;
-  const surface = lean ? leanTools(tools) : { tools, instructions: client.getInstructions() };
+  const surface = lean ? leanTools(tools) : { tools: [...tools, ...BATCH_TOOLS], instructions: client.getInstructions() };
+  const memory: SnapshotMemory = {};
+  const upstreamCall = async (name: string, args: Record<string, unknown>): Promise<CallToolResult> => {
+    const humanize = opts.humanize && (name === "agent_browser_click" || name === "agent_browser_dblclick");
+    return (await client.callTool({ name, arguments: humanize ? { human: true, ...args } : args })) as CallToolResult;
+  };
   const maxChars = opts.maxOutputChars ?? 0;
   const server = new Server({ name: "browser", version: VERSION }, { capabilities: { tools: {} }, ...(surface.instructions ? { instructions: surface.instructions } : {}) });
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: surface.tools }));
   server.setRequestHandler(CallToolRequestSchema, async (req) => {
     const { name, arguments: given } = req.params;
     let args: Record<string, unknown> = given ?? {};
+    if (name === BATCH_TOOL || name === FORM_TOOL) {
+      const outcome = await (name === BATCH_TOOL ? runBatch : runFillForm)(args, upstreamCall, memory);
+      if (outcome.ran > 1) await opts.onActions?.(outcome.ran - 1).catch(() => undefined);
+      return truncateResult(await redactResult(outcome.result, opts.redact), maxChars);
+    }
     if (lean) {
       const allowed = allowedArguments(name);
       if (!allowed) return { isError: true, content: [{ type: "text", text: `unknown tool ${name}` }] };
       args = Object.fromEntries(Object.entries(args).filter(([key]) => allowed.includes(key)));
       if (name === "agent_browser_snapshot") args = { compact: true, ...args };
     }
-    const humanize = opts.humanize && (name === "agent_browser_click" || name === "agent_browser_dblclick");
-    const result = (await client.callTool({ name, arguments: humanize ? { human: true, ...args } : args })) as CallToolResult;
+    const result = await upstreamCall(name, args);
+    if (name === "agent_browser_snapshot" && !result.isError && !args["delta"] && !args["selector"] && args["interactive"] !== false) {
+      memory.last = compactSnapshot(result.content.map((part) => (part.type === "text" ? part.text : "")).join("\n").trim());
+    }
     const redacted = await redactResult(result, opts.redact);
     const shaped = lean && name === "agent_browser_snapshot" ? { ...redacted, content: redacted.content.map((part) => (part.type === "text" ? { ...part, text: compactSnapshot(part.text) } : part)) } : redacted;
     return truncateResult(shaped, maxChars);

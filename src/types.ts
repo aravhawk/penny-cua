@@ -74,9 +74,13 @@ export interface Usage {
   /** Best-known cost. `costSource` says whether the agent reported it or we estimated it. */
   costUsd: number;
   costSource: "agent" | "estimated" | "unknown";
-  /** Agent turns/tool calls observed (a "step" = one tool call). */
+  /** Tool calls observed (a "step" = one tool call). */
   steps: number;
   toolCalls: number;
+  /** Model responses that issued tool calls; calls running at the same time share one turn. */
+  turns: number;
+  /** Tool calls plus the extra actions run inside batch calls, so actions / turns shows how much each turn gets done. */
+  actions: number;
 }
 
 export const EMPTY_USAGE: Usage = {
@@ -88,6 +92,8 @@ export const EMPTY_USAGE: Usage = {
   costSource: "unknown",
   steps: 0,
   toolCalls: 0,
+  turns: 0,
+  actions: 0,
 };
 
 export type QuestionKind =

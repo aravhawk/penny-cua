@@ -56,6 +56,16 @@ describe("ToolsRpcServer", () => {
     expect(((await call(tokenB, "/tools")) as { tools: unknown[] }).tools).toEqual([]);
   });
 
+  it("passes the extra actions of a batch to the task's listener, and only that task's", async () => {
+    const seen: number[] = [];
+    server.setActionListener("task_a", (extra) => seen.push(extra));
+    await call(tokenA, "/actions", { extra: 4 });
+    await call(tokenA, "/actions", { extra: -2 });
+    await call(tokenB, "/actions", { extra: 9 });
+    await expect(call(tokenA, "/actions", { extra: "many" })).rejects.toThrow(/400/);
+    expect(seen).toEqual([4, 0]);
+  });
+
   it("rejects missing, wrong and revoked tokens", async () => {
     await expect(call("nope", "/tools")).rejects.toThrow(/401/);
     server.revoke("task_a");

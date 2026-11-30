@@ -35,6 +35,7 @@ describe("engine happy path", () => {
     expect(task.status).toBe("succeeded");
     expect(task.result).toMatchObject({ outcome: "success", summary: "Heading is Example", data: { heading: "Example" } });
     expect(task.usage.toolCalls).toBe(2);
+    expect(task.usage).toMatchObject({ turns: 2, actions: 2 });
 
     const log = h.mockLog();
     const prompt = log.find((e) => e.type === "prompt");

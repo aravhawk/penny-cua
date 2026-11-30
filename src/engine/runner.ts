@@ -96,6 +96,8 @@ function addUsage(base: Usage, extra: Usage): Usage {
     costSource: extra.costSource === "unknown" ? base.costSource : extra.costSource,
     steps: base.steps + extra.steps,
     toolCalls: base.toolCalls + extra.toolCalls,
+    turns: (base.turns ?? 0) + extra.turns,
+    actions: (base.actions ?? 0) + extra.actions,
   };
 }
 
@@ -233,6 +235,12 @@ export class TaskRun {
     const taskDir = store.ensureDirs(this.taskId);
     const agent = resolveAgentConfig(this.config, task.agent);
     const token = rpc.issueToken(this.taskId, this.redactor);
+    rpc.setActionListener(this.taskId, (extra) => {
+      this.meter.addActions(extra);
+      this.host.update(this.taskId, (t) => {
+        t.usage = this.usage;
+      });
+    });
 
     const log = (level: "info" | "warn", text: string): void => {
       this.logger[level](text);
@@ -380,7 +388,8 @@ export class TaskRun {
         this.host.emit(this.taskId, { type: "tool_call", id: update.toolCallId, title, ...(update.kind ? { kind: update.kind } : {}), status: update.status ?? "pending" });
         this.setActivity(title);
         if (isFinishCall(update.title, update.name)) return;
-        const steps = this.meter.toolCall();
+        const steps = this.meter.toolCall(update.toolCallId);
+        if (update.status === "completed" || update.status === "failed") this.meter.toolDone(update.toolCallId);
         this.host.update(this.taskId, (t) => {
           t.usage = this.usage;
         });
@@ -390,6 +399,7 @@ export class TaskRun {
       case "tool_call_update": {
         const info = this.toolInfo.get(update.toolCallId) ?? { title: update.title ?? update.name ?? "tool" };
         const title = update.title ?? info.title;
+        if (update.status === "completed" || update.status === "failed") this.meter.toolDone(update.toolCallId);
         if (update.status && update.status !== info.status) {
           this.toolInfo.set(update.toolCallId, { ...info, title, status: update.status });
           this.host.emit(this.taskId, { type: "tool_call", id: update.toolCallId, title, ...(info.kind ? { kind: info.kind } : {}), status: update.status });
