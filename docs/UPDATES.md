@@ -8,8 +8,8 @@ Two install types can update themselves; anything else (a copied directory, a pr
 | --- | --- | --- |
 | Stable channel | the `latest` dist-tag | the newest `vX.Y.Z` tag |
 | Edge channel | the `next` dist-tag | the newest commit on the remote's default branch |
-| Verification | tarball checksum against the registry, then `npm audit signatures` (registry signatures and provenance attestations) | signed tags are checked with `git verify-tag`; with `update.verify: "require"` an unsigned tag is refused |
-| Staging | tarball installed under `~/.penny-cua/update` | a git worktree under `.update/`, built with `npm ci` and `npm run build` |
+| Verification | tarball checksum against the registry, `npm audit signatures`, and the provenance attestation, which every release must have and which has to name this exact package and version (`pkg:npm/penny-cua@x.y.z`, unscoped), cover that tarball, and have been built from this repository by `.github/workflows/publish.yml` | signed tags are checked with `git verify-tag`; with `update.verify: "require"` an unsigned tag is refused |
+| Staging | tarball installed under `~/.penny-cua/update` | a git worktree under `.update/`, built with `pnpm install --frozen-lockfile` and `pnpm run build`; without pnpm the update stops with a message pointing at `corepack enable`, and `doctor` warns beforehand |
 | Swap | `npm install -g` of the verified tarball | `git merge --ff-only`, then `dist` and `node_modules` renamed into place |
 | Rollback copy | the previous package directory | the previous commit and build output |
 

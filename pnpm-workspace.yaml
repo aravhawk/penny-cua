@@ -1,0 +1,6 @@
+# Build scripts this repository's own install may run: agent-browser and agent-desktop fetch their native
+# binaries, esbuild (through tsx) its executable.
+allowBuilds:
+  agent-browser: true
+  agent-desktop: true
+  esbuild: true

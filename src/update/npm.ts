@@ -7,6 +7,32 @@ import { UpdateError, type Installer, type PreparedUpdate, type Run, type Update
 
 const PACKAGE = "penny-cua";
 const NET_MS = 120_000;
+/** The npm trusted publisher is bound to this workflow file, so a genuine release is built by it. */
+export const PUBLISH_WORKFLOW = ".github/workflows/publish.yml";
+
+interface Attestations {
+  attestations?: Array<{ predicateType?: string; bundle?: { dsseEnvelope?: { payload?: string } } }>;
+}
+
+/**
+ * Ties the registry's signed provenance to this exact package, version and tarball, and to this repository's publish
+ * workflow. `npm audit signatures` checks that the signatures are valid; this checks what they vouch for.
+ */
+export function verifyProvenance(doc: Attestations, integrity: string, repository: string, version: string): void {
+  const payload = doc.attestations?.find((a) => a.predicateType?.startsWith("https://slsa.dev/provenance/"))?.bundle?.dsseEnvelope?.payload;
+  if (!payload) throw new UpdateError("there is no SLSA provenance attestation for this release");
+  const statement = JSON.parse(Buffer.from(payload, "base64").toString("utf8")) as {
+    subject?: Array<{ name?: string; digest?: { sha512?: string } }>;
+    predicate?: { buildDefinition?: { externalParameters?: { workflow?: { repository?: string; path?: string } } } };
+  };
+  const digest = Buffer.from(integrity.replace(/^sha512-/, ""), "base64").toString("hex");
+  const name = `pkg:npm/${PACKAGE}@${version}`;
+  if (!statement.subject?.some((s) => s.name === name && s.digest?.sha512 === digest)) throw new UpdateError(`the provenance does not match the published tarball of ${name}`);
+  const workflow = statement.predicate?.buildDefinition?.externalParameters?.workflow;
+  const built = workflow?.repository?.replace(/\.git$/, "");
+  if (built !== repository.replace(/\.git$/, "")) throw new UpdateError(`the provenance says this release was built from ${built ?? "an unknown repository"}, expected ${repository}`);
+  if (workflow?.path !== PUBLISH_WORKFLOW) throw new UpdateError(`the provenance says this release was built by ${workflow?.path ?? "an unknown workflow"}, expected ${PUBLISH_WORKFLOW}`);
+}
 
 interface NpmOptions {
   root: string;
@@ -15,6 +41,9 @@ interface NpmOptions {
   workDir: string;
   run: Run;
   settings: UpdateSettings;
+  /** This repository's URL, as in package.json: the provenance has to name it. */
+  repository: string;
+  fetch?: typeof fetch;
 }
 
 function parseJson<T>(text: string, what: string): T {
@@ -26,7 +55,7 @@ function parseJson<T>(text: string, what: string): T {
 }
 
 /** Updates a global npm install: download the tarball, check it against the registry's integrity hash and signatures, run it from a staging prefix, then let npm replace the installed copy. */
-export function npmInstaller({ root, current, workDir, run, settings }: NpmOptions): Installer {
+export function npmInstaller({ root, current, workDir, run, settings, repository, fetch: get = fetch }: NpmOptions): Installer {
   const backup = join(workDir, "rollback", PACKAGE);
   const npm = async (args: string[], cwd?: string, timeoutMs = NET_MS): Promise<string> => {
     const res = await run("npm", args, { ...(cwd ? { cwd } : {}), timeoutMs });
@@ -71,6 +100,12 @@ export function npmInstaller({ root, current, workDir, run, settings }: NpmOptio
         const report = audit.stdout.trim() ? parseJson<{ invalid?: Array<{ name: string }>; missing?: Array<{ name: string }> }>(audit.stdout, "the signature report") : {};
         const bad = [...(report.invalid ?? []), ...(report.missing ?? [])].some((entry) => entry.name === PACKAGE);
         if (bad || (audit.code !== 0 && settings.verify === "require")) throw new UpdateError(`the registry signature or provenance of ${spec} could not be verified`);
+
+        const attestationUrl = (await npm(["view", spec, "dist.attestations.url", "--json"])).trim();
+        if (!attestationUrl) throw new UpdateError(`${spec} has no provenance attestation; refusing to install it`);
+        const res = await get(parseJson<string>(attestationUrl, "the attestation address"), { signal: AbortSignal.timeout(NET_MS) });
+        if (!res.ok) throw new UpdateError(`could not fetch the provenance attestation (${res.status})`);
+        verifyProvenance((await res.json()) as Attestations, expected, repository, target.version);
 
         const cli = join(install, "node_modules", PACKAGE, "dist", "cli", "main.js");
         const health = await run(process.execPath, [cli, "self-test"], { cwd: install, timeoutMs: 60_000 });
