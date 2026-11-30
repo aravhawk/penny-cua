@@ -45,7 +45,7 @@ cloudflared tunnel --config deploy/cloudflared/config.yml run penny-cua    # or 
 penny-cua token create my-agent --scopes tasks
 ```
 
-Set `server.publicUrl` (`penny-cua setup` asks for it when it creates a token); client addresses come from the tunnel's headers automatically (see [SERVER.md](SERVER.md)). A complete Pi config is in [examples/config.pi.json](../examples/config.pi.json).
+Point the tunnel at `http://127.0.0.1:<port>`, the port `penny-cua setup` chose (8787 unless it was taken; `penny-cua setup --port <n>` picks one). Set `server.publicUrl` (`penny-cua setup` asks for it when it creates a token); client addresses come from the tunnel's headers automatically (see [SERVER.md](SERVER.md)). A complete Pi config is in [examples/config.pi.json](../examples/config.pi.json).
 
 ## Notifications
 
