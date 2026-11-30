@@ -2,6 +2,8 @@
 
 Config is JSON with `//` line comments allowed, read from `$PENNY_CUA_HOME/config.json` (default `~/.penny-cua/config.json`). Override the file with `--config` or `PENNY_CUA_CONFIG` and the directory with `--home` or `PENNY_CUA_HOME`. Every key is optional. `penny-cua init` writes a starter file; [examples/](../examples) has more.
 
+A bad value stops every command except `setup`, `doctor` and `init`, which still run: `doctor` lists each bad key, and `setup` shows it, asks for a replacement (blank removes the key so the default applies), checks the answer, and only then writes it, keeping the original as `config.json.bak`. A file named with `--config` or `PENNY_CUA_CONFIG` must exist, and `PENNY_CUA_HEADLESS` must be `1`, `true`, `0`, `false` or `auto`; neither is silently ignored.
+
 Values that hold credentials accept a literal, `{"env": "NAME"}`, or `{"vault": "<secret id>", "field": "key"}`.
 
 | Key | Default | Meaning |
@@ -24,7 +26,7 @@ Values that hold credentials accept a literal, `{"env": "NAME"}`, or `{"vault": 
 | `browser.userAgent`, `viewport`, `locale`, `args`, `proxy`, `display` | | Launch details. |
 | `desktop.enabled` | `auto` | Offer agent-desktop when installed and the platform supports it. |
 | `server.host`, `port` | `127.0.0.1`, 8787 | Bind address. Keep loopback and use a tunnel for remote access. |
-| `server.publicUrl` | | External URL; used in OAuth metadata and the Host allow-list. |
+| `server.publicUrl` | | External address, `pc.example.com` or `https://pc.example.com`. A bare hostname becomes `https://`, paths are dropped, and plain `http://` is only accepted for localhost. Used in OAuth metadata and the Host allow-list. |
 | `server.trustProxy` | false | Take the client IP from `CF-Connecting-IP` / `X-Forwarded-For`. |
 | `server.allowedHosts` | | Extra Host/Origin values accepted. |
 | `server.rateLimit`, `lockout`, `maxBodyBytes`, `requestTimeoutMs` | 120 req/min, 5 failures/5 min locks for 15 min, 1 MiB, 120 s | See [SERVER.md](SERVER.md). |

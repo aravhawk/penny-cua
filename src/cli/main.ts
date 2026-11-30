@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { Command } from "commander";
-import { loadConfig, type LoadedConfig } from "../config/load.js";
+import { loadConfig, loadConfigLenient, type ConfigProblem, type LoadedConfig } from "../config/load.js";
 import { ZodError } from "zod";
 import { errorMessage, explainError } from "../util/errors.js";
 import { registerTasksCommand, registerToolsMcpCommand } from "../engine/index.js";
@@ -32,22 +32,41 @@ function earlyOptions(): { home?: string; file?: string } {
   return { ...(home ? { home } : {}), ...(config ? { file: config } : {}) };
 }
 
+/** Commands that must still run when the configuration is broken, because they are how it gets fixed. */
+const REPAIR_COMMANDS = new Set(["setup", "doctor", "init"]);
+
+function firstOperand(): string | undefined {
+  const probe = new Command().allowUnknownOption().allowExcessArguments().helpOption(false).option("--home <dir>").option("--config <file>");
+  probe.parse(process.argv);
+  return probe.args[0];
+}
+
 let cached: LoadedConfig | undefined;
+let configProblems: ConfigProblem[] = [];
 const load = (overrides?: ConfigInput): LoadedConfig => {
-  if (overrides) return loadConfig({ ...earlyOptions(), overrides });
-  cached ??= loadConfig(earlyOptions());
+  if (overrides) return loadConfig({ ...earlyOptions(), overrides, requireFile: true });
+  cached ??= loadConfig({ ...earlyOptions(), requireFile: true });
   return cached;
 };
+const reload = () => loadConfigLenient({ ...earlyOptions(), requireFile: true });
 
 try {
+  try {
+    load();
+  } catch (err) {
+    if (!REPAIR_COMMANDS.has(firstOperand() ?? "")) throw err;
+    const lenient = reload();
+    cached = lenient.loaded;
+    configProblems = lenient.problems;
+  }
   const { config, paths } = load();
   registerRun(program, load);
   registerServe(program, load);
-  registerDoctor(program, load);
+  registerDoctor(program, load, configProblems);
   registerInit(program, load);
   registerInfo(program, load);
   registerService(program, load);
-  registerSetup(program, load);
+  registerSetup(program, load, { problems: configProblems, reload });
   registerUpdate(program, load);
   registerTasksCommand(program, { load });
   registerVault(program, { config, paths, getVault: async () => openVaultForCli({ paths }) });
@@ -56,7 +75,7 @@ try {
   registerBrowserMcp(program);
 } catch (err) {
   const issues = err instanceof ZodError ? err.issues.map((issue) => `  ${issue.path.join(".") || "(root)"}: ${issue.message}`).join("\n") : `  ${errorMessage(err)}`;
-  console.error(`penny-cua: the configuration is invalid:\n${issues}\n  fix: edit the file named by --config, PENNY_CUA_CONFIG or ~/.penny-cua/config.json (docs/CONFIGURATION.md)`);
+  console.error(`penny-cua: the configuration is invalid:\n${issues}\n  fix: run penny-cua setup, which shows each bad key and offers to correct it, or edit the file named by --config, PENNY_CUA_CONFIG or ~/.penny-cua/config.json (docs/CONFIGURATION.md)`);
   process.exit(2);
 }
 

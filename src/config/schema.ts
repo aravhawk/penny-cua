@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { parsePublicUrl } from "../util/url.js";
 
 /** A value that is either a literal, an env var reference, or a vault reference. */
 const secretRef = z.union([
@@ -90,7 +91,15 @@ const serverConfig = z.object({
   host: z.string().default("127.0.0.1"),
   port: z.number().int().min(1).max(65535).default(8787),
   /** Public base URL when behind a tunnel (used in OAuth metadata and pairing output). */
-  publicUrl: z.string().url().optional(),
+  publicUrl: z
+    .string()
+    .transform((value, ctx) => {
+      const parsed = parsePublicUrl(value);
+      if (parsed.ok) return parsed.url;
+      ctx.issues.push({ code: "custom", message: parsed.reason, input: value });
+      return z.NEVER;
+    })
+    .optional(),
   /** Trust X-Forwarded-For / CF-Connecting-IP from the tunnel for rate limiting and lockout. */
   trustProxy: z.boolean().default(false),
   maxBodyBytes: z.number().int().default(1_048_576),
