@@ -7,7 +7,7 @@ import { paths as makePaths, type Paths } from "../config/paths.js";
 import { runExec } from "../util/exec.js";
 import { npmInstaller } from "./npm.js";
 import type { Run, UpdateSettings } from "./types.js";
-import { runUpdate } from "./updater.js";
+import { detectInstall, runUpdate } from "./updater.js";
 
 const TARBALL = "tarball bytes";
 const integrity = (bytes: string): string => `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
@@ -63,6 +63,21 @@ beforeEach(() => {
   writeFileSync(join(root, "version.txt"), "1.0.0");
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+describe("detectInstall", () => {
+  const at = (...parts: string[]): string => {
+    const pkg = join(dir, ...parts);
+    mkdirSync(join(pkg, "dist", "update"), { recursive: true });
+    writeFileSync(join(pkg, "package.json"), JSON.stringify({ version: "1.0.0" }));
+    return join(pkg, "dist", "update", "updater.js");
+  };
+
+  it("treats only a global install as an npm install that may update itself", () => {
+    expect(detectInstall(at("usr", "lib", "node_modules", "penny-cua")).kind).toBe("npm");
+    expect(detectInstall(at("project", "node_modules", "penny-cua")).kind).toBe("unknown");
+    expect(detectInstall(at(".npm", "_npx", "3f2a", "node_modules", "penny-cua")).kind).toBe("unknown");
+  });
+});
 
 describe("npm installs", () => {
   it("uses the latest tag on stable and the next tag on edge", async () => {

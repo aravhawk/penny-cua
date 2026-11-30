@@ -78,7 +78,7 @@ Everything is optional. A typical `~/.penny-cua/config.json`:
   "defaultAgent": "command-code",
   "limits": { "maxSteps": 60, "timeoutSec": 900, "budgetUsd": 0.25, "dailyBudgetUsd": 2 },
   "browser": { "headless": "auto" },
-  "server": { "publicUrl": "https://penny.example.com", "trustProxy": true },
+  "server": { "publicUrl": "penny.example.com" },
   "notifiers": { "telegram": { "botToken": { "env": "PENNY_TELEGRAM_TOKEN" }, "chatId": "123456789" } }
 }
 ```

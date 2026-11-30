@@ -174,12 +174,19 @@ describe("rate limiting", () => {
     expect(ts.audit.tail(50).some((r) => r.outcome === "rate_limited")).toBe(true);
   });
 
-  it("ignores proxy headers unless trustProxy is enabled", async () => {
-    ts = await startTestServer({ server: { rateLimit: { windowSec: 60, max: 2 } } });
+  it("ignores proxy headers when trustProxy is false", async () => {
+    ts = await startTestServer({ server: { trustProxy: false, rateLimit: { windowSec: 60, max: 2 } } });
     const token = ts.token();
     const results = [];
     for (let i = 0; i < 4; i++) results.push((await post(ts, token, { "CF-Connecting-IP": `198.51.100.${i + 1}`, "X-Forwarded-For": `203.0.113.${i + 1}` })).status);
     expect(results).toEqual([200, 200, 429, 429]);
+  });
+
+  it("by default trusts proxy headers from a loopback peer, so one tunnelled client cannot lock out the others", async () => {
+    ts = await startTestServer({ server: { lockout: { maxFailures: 2, windowSec: 60, lockSec: 60 } } });
+    for (let i = 0; i < 3; i++) await post(ts, "bad-token", { "CF-Connecting-IP": "198.51.100.66" });
+    expect((await post(ts, "bad-token", { "CF-Connecting-IP": "198.51.100.66" })).status).toBe(429);
+    expect((await post(ts, ts.token("legit"), { "CF-Connecting-IP": "198.51.100.7" })).status).toBe(200);
   });
 
   it("limits per token even when the IP differs (trustProxy)", async () => {

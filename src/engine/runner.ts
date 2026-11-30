@@ -71,6 +71,17 @@ const MAX_EVENT_TEXT = 8000;
 const FINISH_GRACE_MS = 2500;
 const NUDGE = "You stopped without calling finish_task. Call finish_task now with outcome, summary and data (if the task asked for data). Do not browse any further.";
 
+/** What agents print when their plan's usage or rate limit stops them (Claude Code, Command Code, Codex, Gemini CLI). */
+const USAGE_LIMIT = /\b(?:usage|rate|session|weekly|daily|hourly|5-hour)[ -]limits?\b|\blimit (?:reached|exceeded|hit)\b|\bquota (?:exceeded|reached)\b|\bout of (?:credits|tokens)\b|\binsufficient (?:credits|balance|quota)\b/i;
+
+/** The message when `text` is a short usage-limit notice rather than a task result. */
+export function usageLimitNotice(text: string): string | undefined {
+  const trimmed = text.trim();
+  return trimmed && trimmed.length <= 600 && USAGE_LIMIT.test(trimmed) ? trimmed : undefined;
+}
+
+const limitError = (notice: string): string => `the agent stopped at its plan's usage limit; run the task again once the limit resets (${notice.slice(0, 300)})`;
+
 function isFinishCall(title: string | null | undefined, name: string | null | undefined): boolean {
   return /finish_task/.test(`${title ?? ""} ${name ?? ""}`);
 }
@@ -301,6 +312,11 @@ export class TaskRun {
     for (;;) {
       const stop = await this.runTurn(conn, prompt);
       if (this.ended || this.finished || this.interrupted) return;
+      const notice = usageLimitNotice(this.lastAgentMessage);
+      if (notice) {
+        this.ended = { status: "failed", error: limitError(notice) };
+        return;
+      }
       if (stop !== "end_turn") {
         this.ended = { status: "failed", error: `agent stopped early (${stop})` };
         return;
@@ -509,7 +525,7 @@ export class TaskRun {
         usage,
       };
     }
-    const abort = this.ended ?? (failure ? { status: "failed" as const, error: failure } : undefined);
+    const abort = this.ended ?? (failure ? { status: "failed" as const, error: USAGE_LIMIT.test(failure) ? limitError(failure) : failure } : undefined);
     if (abort) {
       const error = this.redactor.redact(abort.error);
       return {

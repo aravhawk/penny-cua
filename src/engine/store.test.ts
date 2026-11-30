@@ -28,6 +28,15 @@ describe("TaskStore", () => {
     expect(store.get("../etc")).toBeUndefined();
   });
 
+  it("keeps the callback secret in task.json while redacting other secrets", () => {
+    redactor.add("cb-secret-value");
+    redactor.add("hunter2");
+    store.save(task("task_cb", { spec: { prompt: "log in with hunter2", callbackSecret: "cb-secret-value" } }));
+    const loaded = store.get("task_cb");
+    expect(loaded?.spec.callbackSecret).toBe("cb-secret-value");
+    expect(loaded?.spec.prompt).toBe("log in with [REDACTED]");
+  });
+
   it("skips corrupt task files", () => {
     store.save(task("task_ok"));
     store.ensureDirs("task_bad");

@@ -92,9 +92,14 @@ export function isNonPublicAddress(address: string): boolean {
   if (kind !== 6) return true;
   const v4 = embeddedIpv4(ip);
   if (v4) return isNonPublicAddress(v4);
-  if (ip === "::" || ip === "::1") return true;
-  const first = parseInt(ip.split(":")[0] || "0", 16);
-  return (first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80 || (first & 0xff00) === 0xff00 || ip.startsWith("64:ff9b:");
+  const groups = ip.split(":");
+  const first = parseInt(groups[0] || "0", 16);
+  if (first === 0x2002) {
+    const hi = parseInt(groups[1] || "0", 16);
+    const lo = parseInt(groups[2] || "0", 16);
+    return isNonPublicAddress(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`);
+  }
+  return first === 0 || (first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80 || (first & 0xff00) === 0xff00 || ip.startsWith("64:ff9b:") || ip.startsWith("2001:db8:");
 }
 
 function isLoopback(address: string): boolean {

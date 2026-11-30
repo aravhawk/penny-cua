@@ -82,9 +82,12 @@ export class TaskStore {
     return existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as Task) : undefined;
   }
 
+  /** Writes task.json redacted, except the callback secret, which later webhook deliveries sign with. */
   save(task: Task): void {
     mkdirSync(this.taskDir(task.id), { recursive: true, mode: 0o700 });
-    writeJsonFile(join(this.taskDir(task.id), "task.json"), this.redactor.redactValue(task));
+    const { callbackSecret, ...spec } = task.spec;
+    const stored = this.redactor.redactValue({ ...task, spec });
+    writeJsonFile(join(this.taskDir(task.id), "task.json"), callbackSecret ? { ...stored, spec: { ...stored.spec, callbackSecret } } : stored);
   }
 
   readRuntime(id: string): TaskRuntimeState {

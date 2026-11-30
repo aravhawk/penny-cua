@@ -33,6 +33,8 @@ Every task reports `usage`: tokens, dollars, steps. The dollar figure is the age
 
 The token count is the agent's context size added up over its model calls, because every call re-reads the whole conversation; most of it is cheap cache hits, which is why a task that reports 240k tokens can cost under a cent. What penny-cua adds to that context on every call is small and covered by a size test (`src/engine/token-budget.test.ts`): about 2.8k tokens with no vault (a 17-tool browser set at about 1k, penny's own tools and skills at about 1.8k) and about 5.2k with a vault and a mailbox, down from about 13k when the full tool set and every skill were always sent. Skills and tools for the vault, email and payments are only offered when a vault or mailbox exists. Snapshots are the other big cost: they are compacted and capped at `browser.maxOutputChars`, and the agent is told to use `eval`, `read`, `selector` and `delta` instead of re-snapshotting a whole page.
 
+When the agent stops at its plan's usage or rate limit (Claude Code's 5-hour limit, a Command Code plan running out) instead of finishing, the task fails with an error that says so, rather than passing the notice off as a result. Run it again once the limit resets.
+
 Caps are enforced by the engine whatever the agent does: `limits.maxSteps`, `limits.timeoutSec`, `limits.budgetUsd` per task and `limits.dailyBudgetUsd` across tasks. A task can lower these but not raise them.
 
 ## Off-peak scheduling

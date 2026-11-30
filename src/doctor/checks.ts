@@ -3,12 +3,14 @@ import { accessSync, constants, existsSync, readFileSync, statSync } from "node:
 import { arch, platform, totalmem } from "node:os";
 import { chromeVersion, findChrome, resolveAgentBrowser, resolveAgentDesktop } from "../browser/binary.js";
 import { resolveBrowserMode } from "../browser/display.js";
+import { formatIssue, type ConfigIssue } from "../config/load.js";
 import type { Config } from "../config/schema.js";
 import type { Paths } from "../config/paths.js";
 import { detectDesktop } from "../desktop/detect.js";
 import type { ServiceStatus } from "../service/manager.js";
 import { readUpdateState } from "../update/state.js";
 import { detectInstall } from "../update/updater.js";
+import { VERSION } from "../version.js";
 
 type CheckStatus = "pass" | "warn" | "fail" | "info";
 
@@ -24,6 +26,8 @@ export interface DoctorContext {
   config: Config;
   paths: Paths;
   configFile?: string;
+  /** Keys of the config file that were ignored because they are invalid (from a lenient load). */
+  configIssues?: ConfigIssue[];
   /** Reads the background service state; omitted where services are not supported. */
   serviceStatus?: () => Promise<ServiceStatus>;
   /** Spawn the configured ACP agent and run initialize + session/new (needs network/auth, slower). */
@@ -94,7 +98,7 @@ function checkDesktop(config: Config): CheckResult[] {
   return [status];
 }
 
-function checkState(paths: Paths, configFile?: string): CheckResult[] {
+function checkState(paths: Paths, configFile?: string, configIssues: ConfigIssue[] = []): CheckResult[] {
   const results: CheckResult[] = [];
   results.push(info("home", "State directory", paths.home));
   if (existsSync(paths.home)) {
@@ -108,7 +112,9 @@ function checkState(paths: Paths, configFile?: string): CheckResult[] {
   } else {
     results.push(info("home-missing", "State directory", "will be created on first run"));
   }
-  results.push(configFile ? ok("config", "Config", configFile) : info("config", "Config", "no config file, using defaults (agent: command-code)"));
+  if (configIssues.length > 0) {
+    for (const issue of configIssues) results.push(fail("config", "Config", `${formatIssue(issue)} (ignored; the default is used)`, `Run penny-cua setup to fix it, or edit ${configFile ?? "the config file"}`));
+  } else results.push(configFile ? ok("config", "Config", configFile) : info("config", "Config", "no config file, using defaults (agent: command-code)"));
   results.push(existsSync(paths.vaultFile) ? ok("vault", "Vault", "initialized") : info("vault", "Vault", "not initialized: run `penny-cua vault init` to store logins, TOTP seeds and cards"));
   return results;
 }
@@ -122,10 +128,10 @@ export function checkAgent(config: Config, resolve: (name: string) => { command:
 }
 
 /** Minimal JSON-RPC handshake against the agent: initialize, then session/new to prove authentication works. */
-export async function probeAgent(spec: { command: string; args: string[]; env?: Record<string, string> }, timeoutMs = 30_000): Promise<CheckResult[]> {
+export async function probeAgent(spec: { command: string; args: string[]; env?: Record<string, string> }, timeoutMs = 90_000): Promise<CheckResult[]> {
   return new Promise((resolve) => {
     const results: CheckResult[] = [];
-    const child = spawn(spec.command, spec.args, { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, ...spec.env } as NodeJS.ProcessEnv, cwd: process.cwd() });
+    const child = spawn(spec.command, spec.args, { stdio: ["pipe", "pipe", "pipe"], env: spec.env ?? process.env, cwd: process.cwd(), detached: process.platform !== "win32" });
     let buf = "";
     let stage: "init" | "session" | "done" = "init";
     const finish = (extra?: CheckResult) => {
@@ -133,7 +139,12 @@ export async function probeAgent(spec: { command: string; args: string[]; env?: 
       stage = "done";
       clearTimeout(timer);
       if (extra) results.push(extra);
-      child.kill("SIGTERM");
+      try {
+        if (child.pid !== undefined && process.platform !== "win32") process.kill(-child.pid, "SIGTERM");
+        else child.kill("SIGTERM");
+      } catch {
+        child.kill("SIGTERM");
+      }
       resolve(results);
     };
     const timer = setTimeout(() => finish(fail("agent-probe", "ACP handshake", `no response within ${timeoutMs / 1000}s`, "Run the agent command manually to see what it prints.")), timeoutMs);
@@ -166,7 +177,7 @@ export async function probeAgent(spec: { command: string; args: string[]; env?: 
         }
       }
     });
-    send(1, "initialize", { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "penny-cua-doctor", version: "0.1.0" } });
+    send(1, "initialize", { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "penny-cua-doctor", version: VERSION } });
   });
 }
 
@@ -178,6 +189,9 @@ export function checkServer(config: Config, paths: Paths): CheckResult[] {
   }
   if (config.server.host !== "127.0.0.1" && config.server.host !== "localhost" && !config.server.publicUrl) {
     results.push(warn("bind", "Network binding", `listening on ${config.server.host}`, "Bind to 127.0.0.1 and expose through a Cloudflare Tunnel (deploy/cloudflared)."));
+  }
+  if (config.server.publicUrl && config.server.trustProxy === false) {
+    results.push(warn("proxy", "Client addresses", "server.trustProxy is false, so every client behind the tunnel shares one address for rate limiting and lockout", "Remove server.trustProxy (the default \"auto\" trusts a local tunnel), or set it to true."));
   }
   const cf = spawnSync("which", ["cloudflared"], { encoding: "utf8" }).status === 0;
   results.push(cf ? ok("cloudflared", "cloudflared", "installed") : info("cloudflared", "cloudflared", "not installed (only needed for public exposure)"));
@@ -222,7 +236,7 @@ export function checkUpdates(config: Config, paths: Paths): CheckResult[] {
 export async function runDoctor(ctx: DoctorContext, resolveAgent: (name: string) => { command: string; args: string[]; env?: Record<string, string> }): Promise<CheckResult[]> {
   const results = [
     ...checkRuntime(),
-    ...checkState(ctx.paths, ctx.configFile),
+    ...checkState(ctx.paths, ctx.configFile, ctx.configIssues),
     ...checkBrowser(ctx.config),
     ...(await checkDisplay(ctx.config)),
     ...checkDesktop(ctx.config),

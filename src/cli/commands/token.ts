@@ -14,7 +14,7 @@ export interface TokenCommandContext {
 
 /** Public base URL clients should use: server.publicUrl, else the listen address. */
 export function serverBaseUrl(config: Config): string {
-  if (config.server.publicUrl) return config.server.publicUrl.replace(/\/+$/, "");
+  if (config.server.publicUrl) return config.server.publicUrl;
   const host = ["0.0.0.0", "::"].includes(config.server.host) ? "127.0.0.1" : config.server.host;
   return `http://${host.includes(":") ? `[${host}]` : host}:${config.server.port}`;
 }

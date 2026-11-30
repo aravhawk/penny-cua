@@ -14,8 +14,8 @@ export function register(program: Command, load: () => LoadedConfig): void {
     .option("--json", "machine-readable output")
     .action(async (o: { probe?: boolean; json?: boolean }) => {
       const loaded = load();
-      const { config, paths, file } = loaded;
-      const results = await runDoctor({ config, paths, configFile: file, probeAgent: o.probe, serviceStatus: () => serviceStatus(serviceContext(loaded)) }, (name) => {
+      const { config, paths, file, issues } = loaded;
+      const results = await runDoctor({ config, paths, configFile: file, ...(issues ? { configIssues: issues } : {}), probeAgent: o.probe, serviceStatus: () => serviceStatus(serviceContext(loaded)) }, (name) => {
         const agent = resolveAgentConfig(config, name);
         return { command: agent.command, args: agent.args, env: buildAgentEnv(agent.env) };
       });

@@ -94,14 +94,25 @@ export function gitInstaller({ root, current, run, settings }: GitOptions): Inst
         discard,
         async swap(): Promise<RollbackRecord> {
           const head = await git(["rev-parse", "HEAD"]);
-          await git(["merge", "--ff-only", target.ref]);
           rmSync(previous, { recursive: true, force: true });
           mkdirSync(previous, { recursive: true });
-          for (const dir of BUILD_DIRS) {
-            if (existsSync(join(root, dir))) renameSync(join(root, dir), join(previous, dir));
-            renameSync(join(stage, dir), join(root, dir));
+          await git(["merge", "--ff-only", target.ref]);
+          const record: RollbackRecord = { kind: "git", root, previous: head, from: current, to: target.version };
+          try {
+            for (const dir of BUILD_DIRS) {
+              if (existsSync(join(root, dir))) renameSync(join(root, dir), join(previous, dir));
+              renameSync(join(stage, dir), join(root, dir));
+            }
+          } catch (err) {
+            for (const dir of BUILD_DIRS) {
+              if (!existsSync(join(previous, dir))) continue;
+              rmSync(join(root, dir), { recursive: true, force: true });
+              renameSync(join(previous, dir), join(root, dir));
+            }
+            await git(["reset", "--hard", head]);
+            throw err;
           }
-          return { kind: "git", root, previous: head, from: current, to: target.version };
+          return record;
         },
       };
     },

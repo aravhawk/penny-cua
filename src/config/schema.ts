@@ -1,4 +1,17 @@
 import { z } from "zod";
+import { parseWebUrl } from "./url.js";
+
+/** A host name; a pasted URL is reduced to its host (and port). */
+const hostName = z.string().transform((value) => value.trim().toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, "").replace(/[/?#].*$/, ""));
+
+/** A web address; a bare host such as cc.example.com is accepted and stored as https://cc.example.com. */
+const webUrl = (opts: { originOnly?: boolean } = {}) =>
+  z.string().transform((value, ctx) => {
+    const parsed = parseWebUrl(value, opts);
+    if (parsed.ok) return parsed.url;
+    ctx.issues.push({ code: "custom", message: parsed.reason, input: value });
+    return z.NEVER;
+  });
 
 /** A value that is either a literal, an env var reference, or a vault reference. */
 const secretRef = z.union([
@@ -89,15 +102,15 @@ const desktopConfig = z.object({
 const serverConfig = z.object({
   host: z.string().default("127.0.0.1"),
   port: z.number().int().min(1).max(65535).default(8787),
-  /** Public base URL when behind a tunnel (used in OAuth metadata and pairing output). */
-  publicUrl: z.string().url().optional(),
-  /** Trust X-Forwarded-For / CF-Connecting-IP from the tunnel for rate limiting and lockout. */
-  trustProxy: z.boolean().default(false),
+  /** Public origin when behind a tunnel (OAuth metadata, the Host allow-list, client snippets). Any path is dropped. */
+  publicUrl: webUrl({ originOnly: true }).optional(),
+  /** Take the client IP from CF-Connecting-IP / X-Forwarded-For for rate limiting and lockout. "auto": only from a loopback peer (a local tunnel). */
+  trustProxy: z.union([z.boolean(), z.literal("auto")]).default("auto"),
   maxBodyBytes: z.number().int().default(1_048_576),
   /** Hard cap per HTTP request (long-poll tools use their own bounded wait). */
   requestTimeoutMs: z.number().int().default(120_000),
   /** Allowed Origin / Host headers (DNS rebinding protection). Empty = same-host only. */
-  allowedHosts: z.array(z.string()).default([]),
+  allowedHosts: z.array(hostName).default([]),
   rateLimit: z.object({ windowSec: z.number().int().default(60), max: z.number().int().default(120) }).default({ windowSec: 60, max: 120 }),
   lockout: z
     .object({ maxFailures: z.number().int().default(5), windowSec: z.number().int().default(300), lockSec: z.number().int().default(900) })
@@ -116,7 +129,7 @@ const captchaProviderConfig = z.object({
   kind: z.enum(["capsolver", "2captcha", "anticaptcha", "custom"]),
   apiKey: secretRef,
   /** Only for kind=custom: base URL of a CapSolver-compatible API. */
-  baseUrl: z.string().url().optional(),
+  baseUrl: webUrl().optional(),
 });
 
 const captchaConfig = z.object({
@@ -168,12 +181,12 @@ const updateConfig = z.object({
 
 const callbackConfig = z.object({
   /** Default webhook for tasks without callbackUrl. */
-  url: z.string().url().optional(),
+  url: webUrl().optional(),
   secret: secretRef.optional(),
   timeoutMs: z.number().int().default(10_000),
   retries: z.number().int().default(3),
   /** Hostnames exempt from the SSRF private-address guard (e.g. an internal webhook receiver). */
-  allowedHosts: z.array(z.string()).default([]),
+  allowedHosts: z.array(hostName).default([]),
 });
 
 export const configSchema = z.object({

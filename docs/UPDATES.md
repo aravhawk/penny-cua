@@ -2,7 +2,7 @@
 
 The daemon (`penny-cua serve`, which the service runs) checks for a newer release two minutes after it starts and then every `update.intervalHours` (24). `penny-cua update` does the same on demand, `update --check` only looks, and `update --rollback` undoes the last one. Set `"autoUpdate": false` to turn the automatic checks off, or `update.pin` to stay on a version.
 
-Two install types can update themselves; anything else (a copied directory, a package manager) is left alone and `doctor` says so.
+Two install types can update themselves; anything else (a copied directory, a project dependency, an `npx` copy, a package manager) is left alone and `doctor` says so. A global npm install updates only when the service's user can write to the npm prefix; with Node installed system-wide (`/usr/lib/node_modules`, as on Raspberry Pi OS) set an user prefix (`npm config set prefix ~/.npm-global`) or update by hand.
 
 | | Global npm install | From-source git checkout |
 | --- | --- | --- |

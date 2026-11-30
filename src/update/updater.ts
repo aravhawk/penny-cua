@@ -19,13 +19,17 @@ export interface InstallInfo {
   version: string;
 }
 
-/** Where this copy of penny-cua lives and how it was installed. */
+/**
+ * Where this copy of penny-cua lives and how it was installed. Only a git checkout and a global npm install
+ * (<prefix>/lib/node_modules/penny-cua) update themselves; a project dependency or an npx copy does not.
+ */
 export function detectInstall(entry: string = fileURLToPath(import.meta.url)): InstallInfo {
   let root = dirname(entry);
   while (!existsSync(join(root, "package.json")) && dirname(root) !== root) root = dirname(root);
   const version = (JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { version: string }).version;
   if (existsSync(join(root, ".git"))) return { kind: "git", root, version };
-  if (root.split(/[\\/]/).includes("node_modules")) return { kind: "npm", root, version };
+  const [lib, modules] = root.split(/[\\/]/).slice(-3, -1);
+  if (lib === "lib" && modules === "node_modules") return { kind: "npm", root, version };
   return { kind: "unknown", root, version };
 }
 
@@ -83,7 +87,11 @@ export async function runUpdate(installer: Installer | undefined, paths: Paths, 
   const health = await runExec(process.execPath, [entry, "self-test"], { timeoutMs: 60_000 });
   await prepared.discard();
   if (health.code !== 0) {
-    await installer.restore(record).catch(() => undefined);
+    try {
+      await installer.restore(record);
+    } catch (err) {
+      return { status: "failed", message: `${check.latest.version} failed its health check after installing, and restoring ${record.from} failed too: ${errorMessage(err)}. Reinstall penny-cua.`, check };
+    }
     const { pending: _pending, ...rest } = readUpdateState(paths.home);
     writeUpdateState(paths.home, rest);
     return { status: "rolled_back", message: `${check.latest.version} failed its health check after installing and was rolled back`, check };

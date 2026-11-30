@@ -5,6 +5,7 @@ import { createHarness, type Harness } from "../../tests/helpers/engine-harness.
 import { EMPTY_USAGE, type Answer, type Notifier, type Question, type Task } from "../types.js";
 import { SecretRedactor } from "../util/redact.js";
 import { TaskStore } from "./store.js";
+import { EngineBusyError, daemonClient, daemonRunning } from "./control.js";
 
 const harnesses: Harness[] = [];
 function harness(...args: Parameters<typeof createHarness>): Harness {
@@ -83,6 +84,50 @@ describe("crash recovery", () => {
     const second = harness({ script: { turns: [] }, home: first.home });
     await second.engine.start();
     expect((await second.engine.getTask(started.id))?.status).toBe("failed");
+  });
+});
+
+describe("one engine per state directory", () => {
+  it("refuses a second engine while the first runs, and leaves its running task alone", async () => {
+    const first = harness({ script: { turns: [[{ hang: true }]] } });
+    const started = await first.engine.startTask({ prompt: "x" });
+    await first.engine.waitTask(started.id, { timeoutMs: 1500 });
+    const second = harness({ script: { turns: [] }, home: first.home });
+    await expect(second.engine.start()).rejects.toBeInstanceOf(EngineBusyError);
+    expect((await first.engine.getTask(started.id))?.status).toBe("running");
+    expect(await daemonRunning(join(first.home, "run"))).toBe(true);
+  });
+
+  it("lets the CLI hand a task to the running engine and follow it to the end", async () => {
+    const h = harness({ script: { turns: [[{ call: "penny.finish_task", args: { outcome: "success", summary: "done remotely" } }]] } });
+    await h.engine.start();
+    const client = daemonClient(join(h.home, "run"), join(h.home, "tasks"), 50);
+    const task = await client.startTask({ prompt: "x" });
+    expect(task.clientId).toBe("cli");
+    const statuses: string[] = [];
+    for await (const event of client.events(task.id)) if (event.type === "status") statuses.push(event.status);
+    expect(statuses.at(-1)).toBe("succeeded");
+    expect((await client.waitTask(task.id, { timeoutMs: 1000 })).result?.summary).toBe("done remotely");
+  });
+});
+
+describe("callback secrets across a restart", () => {
+  it("signs the webhook of a task queued before the restart with its real secret", async () => {
+    const hooks: Array<{ event: string; secret?: string }> = [];
+    const h = harness({
+      script: { turns: [[{ call: "penny.report_progress", args: { message: "secret is cb-secret-value" } }, { call: "penny.finish_task", args: { outcome: "success", summary: "ok" } }]] },
+      deps: { webhook: { send: async (t, event) => void hooks.push({ event, secret: t.spec.callbackSecret }) } },
+    });
+    const redactor = new SecretRedactor();
+    redactor.add("cb-secret-value");
+    new TaskStore(join(h.home, "tasks"), redactor).save({ id: "task_cb", spec: { prompt: "x", callbackUrl: "https://example.com/hook", callbackSecret: "cb-secret-value" }, status: "queued", agent: "mock", createdAt: new Date().toISOString(), usage: { ...EMPTY_USAGE } });
+    await h.engine.start();
+    const done = await h.engine.waitTask("task_cb", { timeoutMs: 60_000 });
+    expect(done.status).toBe("succeeded");
+    expect(done.spec.callbackSecret).toBeUndefined();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(hooks).toEqual([{ event: "task.finished", secret: "cb-secret-value" }]);
+    expect(readFileSync(join(h.home, "tasks", "task_cb", "events.jsonl"), "utf8")).not.toContain("cb-secret-value");
   });
 });
 

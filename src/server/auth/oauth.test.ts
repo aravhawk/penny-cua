@@ -1,9 +1,12 @@
 import { createHash, randomBytes } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { connectClient, jsonOf, startTestServer, type TestServer } from "../../../tests/server/harness.js";
 import { PairingStore } from "./pairing.js";
-import { isValidRedirectUri } from "./oauth.js";
+import { OAuthService, isValidRedirectUri } from "./oauth.js";
+import { TokenStore } from "./tokens.js";
 
 const REDIRECT = "https://claude.ai/api/mcp/auth_callback";
 let ts: TestServer;
@@ -51,6 +54,25 @@ async function obtainCode(scopes: Array<"tasks" | "vault:read" | "admin"> = ["ta
 
 const exchange = (clientId: string, code: string, verifier: string) =>
   fetch(`${ts.url}/oauth/token`, form({ grant_type: "authorization_code", client_id: clientId, code, redirect_uri: REDIRECT, code_verifier: verifier }));
+
+describe("dynamic registration cap", () => {
+  it("evicts idle clients first, so a flood of registrations cannot drop a connected one", () => {
+    const dir = mkdtempSync(join(tmpdir(), "penny-oauth-"));
+    try {
+      const tokens = new TokenStore(join(dir, "tokens.json"));
+      const service = new OAuthService({ tokens, pairing: new PairingStore(join(dir, "pairing.json"), { ttlSec: 300 }), clientsFile: join(dir, "clients.json") });
+      const reg = () => service.register({ client_name: "x", redirect_uris: [REDIRECT] });
+      const connected = (reg().json as { client_id: string }).client_id;
+      tokens.create({ name: "oauth:x", kind: "access", ttlSec: 3600, oauthClientId: connected });
+      for (let i = 0; i < 150; i++) expect(reg().status).toBe(201);
+      const ids = (JSON.parse(readFileSync(join(dir, "clients.json"), "utf8")) as { clients: Array<{ clientId: string }> }).clients.map((c) => c.clientId);
+      expect(ids).toHaveLength(100);
+      expect(ids).toContain(connected);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
 
 describe("metadata", () => {
   it("publishes RFC 9728 and RFC 8414 documents", async () => {

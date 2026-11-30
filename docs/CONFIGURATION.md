@@ -24,8 +24,8 @@ Values that hold credentials accept a literal, `{"env": "NAME"}`, or `{"vault": 
 | `browser.userAgent`, `viewport`, `locale`, `args`, `proxy`, `display` | | Launch details. |
 | `desktop.enabled` | `auto` | Offer agent-desktop when installed and the platform supports it. |
 | `server.host`, `port` | `127.0.0.1`, 8787 | Bind address. Keep loopback and use a tunnel for remote access. |
-| `server.publicUrl` | | External URL; used in OAuth metadata and the Host allow-list. |
-| `server.trustProxy` | false | Take the client IP from `CF-Connecting-IP` / `X-Forwarded-For`. |
+| `server.publicUrl` | | Public address behind a tunnel; used in OAuth metadata, the Host allow-list and client snippets. Only the origin counts: `cc.example.com/mcp` is stored as `https://cc.example.com`. A bare host means `https://` (`localhost` means `http://`); every URL setting accepts one, and `callbacks.url` keeps its path and query. |
+| `server.trustProxy` | `auto` | Take the client IP from `CF-Connecting-IP` / `X-Forwarded-For`. `auto` trusts them only from a peer on this machine (a local `cloudflared`), `true` from any peer, `false` never. |
 | `server.allowedHosts` | | Extra Host/Origin values accepted. |
 | `server.rateLimit`, `lockout`, `maxBodyBytes`, `requestTimeoutMs` | 120 req/min, 5 failures/5 min locks for 15 min, 1 MiB, 120 s | See [SERVER.md](SERVER.md). |
 | `server.tokenTtlDays` | 90 | Default token lifetime (0 = never expires). |
@@ -49,5 +49,5 @@ Values that hold credentials accept a literal, `{"env": "NAME"}`, or `{"vault": 
 | Variable | Purpose |
 | --- | --- |
 | `PENNY_CUA_HOME`, `PENNY_CUA_CONFIG` | State directory and config file. |
-| `PENNY_CUA_HEADLESS` | `1`, `0` or `auto`: the same as `browser.headless`. |
+| `PENNY_CUA_HEADLESS` | `1`, `0` or `auto`: the same as `browser.headless`. Any other value is an error. |
 | `PENNY_CUA_VAULT_PASSPHRASE`, `PENNY_CUA_VAULT_PASSPHRASE_FILE` | Unlock a passphrase-protected vault without a prompt (headless servers). |

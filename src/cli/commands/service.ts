@@ -5,10 +5,10 @@ import { pennyHome } from "../../config/paths.js";
 import { defaultServiceContext, installService, logsCommand, restartService, serviceStatus, uninstallService, type ServiceContext, type ServiceStatus } from "../../service/manager.js";
 
 export function serviceContext(loaded: LoadedConfig): ServiceContext {
-  const { config, paths, file } = loaded;
+  const { config, paths, location } = loaded;
   const env: Record<string, string> = {};
   if (paths.home !== pennyHome()) env["PENNY_CUA_HOME"] = paths.home;
-  if (file && file !== paths.config) env["PENNY_CUA_CONFIG"] = file;
+  if (location !== paths.config) env["PENNY_CUA_CONFIG"] = location;
   return defaultServiceContext({ stateDir: paths.home, server: { host: config.server.host, port: config.server.port }, env });
 }
 

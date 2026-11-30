@@ -1,10 +1,11 @@
-import type { Command } from "commander";
+import { InvalidArgumentError, type Command } from "commander";
 import { createApp } from "../../app.js";
 import { createStdioServer } from "../../server/mcp.js";
 import { TokenStore } from "../../server/auth/tokens.js";
 import { createLogger } from "../../util/logger.js";
 import { RESTART_EXIT_CODE, recoverFromBadUpdate, startUpdateLoop } from "../../update/auto.js";
 import { serveHttp } from "./serve-http.js";
+import { loadServiceEnv } from "../../service/manager.js";
 import type { LoadedConfig } from "../../config/load.js";
 import type { ConfigInput } from "../../config/schema.js";
 
@@ -24,18 +25,25 @@ export function register(program: Command, load: (overrides?: ConfigInput) => Lo
     .option("--headless", "always run Chromium without a window")
     .option("--headed", "open a window when a desktop session exists (falls back to headless)")
     .option("--host <host>", "bind address (default 127.0.0.1)")
-    .option("--port <n>", "port (default 8787)", (v) => Number(v))
+    .option("--port <n>", "port (default 8787)", (v) => {
+      const port = Number(v);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) throw new InvalidArgumentError("must be a port number from 1 to 65535");
+      return port;
+    })
     .action(async (o: ServeOptions) => {
       const overrides: ConfigInput = {};
       if (o.headless) overrides.browser = { headless: true };
       else if (o.headed) overrides.browser = { headless: false };
       if (o.host || o.port) overrides.server = { host: o.host, port: o.port };
       const { config, paths, file } = load(overrides);
+      const serviceEnv = loadServiceEnv(paths.home);
       if (!o.stdio && (await recoverFromBadUpdate(config, paths, createLogger({ level: config.logLevel })))) {
         process.exitCode = RESTART_EXIT_CODE;
         return;
       }
       const app = await createApp({ config, paths });
+      if (serviceEnv.loaded.length > 0) app.logger.info("read service.env", { variables: serviceEnv.loaded });
+      if (serviceEnv.warning) app.logger.warn(serviceEnv.warning);
       app.startScheduler();
 
       if (o.stdio) {

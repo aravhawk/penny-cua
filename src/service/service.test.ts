@@ -1,8 +1,8 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { installService, logsCommand, restartService, serviceStatus, uninstallService, type Exec, type ServiceContext } from "./manager.js";
+import { installService, loadServiceEnv, logsCommand, restartService, serviceStatus, uninstallService, type Exec, type ServiceContext } from "./manager.js";
 import { launchdPlist, systemdUnit, type UnitSpec } from "./unit.js";
 
 const spec: UnitSpec = {
@@ -15,6 +15,26 @@ const spec: UnitSpec = {
   logFile: "/home/pi/.penny-cua/logs/service.log",
 };
 
+describe("loadServiceEnv", () => {
+  it("reads <home>/service.env without overriding variables that are already set, and flags a readable file", () => {
+    const home = mkdtempSync(join(tmpdir(), "penny-env-"));
+    try {
+      writeFileSync(join(home, "service.env"), "PENNY_CUA_VAULT_PASSPHRASE=correct horse\nKEEP=from-file\n");
+      chmodSync(join(home, "service.env"), 0o644);
+      const env: NodeJS.ProcessEnv = { KEEP: "from-env" };
+      const result = loadServiceEnv(home, env);
+      expect(env).toEqual({ KEEP: "from-env", PENNY_CUA_VAULT_PASSPHRASE: "correct horse" });
+      expect(result.loaded).toEqual(["PENNY_CUA_VAULT_PASSPHRASE"]);
+      expect(result.warning).toContain("chmod 600");
+      chmodSync(join(home, "service.env"), 0o600);
+      expect(loadServiceEnv(home, {}).warning).toBeUndefined();
+      expect(loadServiceEnv(join(home, "missing"), {})).toEqual({ loaded: [] });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("unit files", () => {
   it("writes a systemd user unit that restarts on failure and starts at boot", () => {
     const unit = systemdUnit(spec);
@@ -23,7 +43,7 @@ describe("unit files", () => {
     expect(unit).toContain("Environment=PENNY_CUA_HOME=/data/penny");
     expect(unit).toContain("Restart=on-failure");
     expect(unit).toContain("WantedBy=default.target");
-    expect(unit).toContain("EnvironmentFile=-%h/.penny-cua/service.env");
+    expect(unit).not.toContain("EnvironmentFile");
   });
 
   it("escapes systemd specifiers in paths", () => {
@@ -80,12 +100,13 @@ describe("linux service", () => {
     return {};
   };
 
-  it("writes the unit, enables it now and reports healthy", async () => {
+  it("writes the unit, enables it, (re)starts it so a changed unit or config applies, and reports healthy", async () => {
     const result = await installService(context("linux", active));
     expect(result.running).toBe(true);
     expect(readFileSync(unitFile(), "utf8")).toContain("serve --headless");
     expect(calls).toContain("systemctl --user daemon-reload");
-    expect(calls).toContain("systemctl --user enable --now penny-cua");
+    expect(calls).toContain("systemctl --user enable penny-cua");
+    expect(calls.indexOf("systemctl --user restart penny-cua")).toBeGreaterThan(calls.indexOf("systemctl --user enable penny-cua"));
     expect(calls.some((c) => c.startsWith("loginctl enable-linger"))).toBe(false);
   });
 

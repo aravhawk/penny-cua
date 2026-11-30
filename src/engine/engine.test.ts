@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHarness, type Harness } from "../../tests/helpers/engine-harness.js";
+import { usageLimitNotice } from "./runner.js";
 
 const harnesses: Harness[] = [];
 function harness(...args: Parameters<typeof createHarness>): Harness {
@@ -60,6 +61,22 @@ describe("engine happy path", () => {
     expect(task.result?.summary).toBe("The heading is Example.");
     expect(h.mockLog().filter((e) => e.type === "prompt")).toHaveLength(2);
     expect(String(h.mockLog().filter((e) => e.type === "prompt")[1]?.["text"])).toContain("finish_task");
+  });
+
+  it("fails with a clear message, without nudging, when the agent stops at its plan's usage limit", async () => {
+    const h = harness({ script: { turns: [[{ say: "Claude AI usage limit reached|1764500000" }]] } });
+    const task = await h.run();
+    expect(task.status).toBe("failed");
+    expect(task.error).toContain("usage limit");
+    expect(task.error).toContain("once the limit resets");
+    expect(h.mockLog().filter((e) => e.type === "prompt")).toHaveLength(1);
+  });
+
+  it("tells usage-limit notices apart from ordinary answers", () => {
+    expect(usageLimitNotice("You've hit your session limit · resets 3pm")).toBeDefined();
+    expect(usageLimitNotice("Rate limit exceeded. Try again later.")).toBeDefined();
+    expect(usageLimitNotice("The heading is Example.")).toBeUndefined();
+    expect(usageLimitNotice(`${"long report about rate limits ".repeat(40)}`)).toBeUndefined();
   });
 
   it("persists task state and events on disk", async () => {

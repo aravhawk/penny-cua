@@ -15,6 +15,11 @@ export interface TasksCommandContext {
 
 const noopRedactor = { add: () => undefined, redact: (t: string) => t, redactValue: <T>(v: T) => v };
 
+function withoutSecret(task: Task): Task {
+  const { callbackSecret: _omit, ...spec } = task.spec;
+  return { ...task, spec };
+}
+
 function age(iso: string): string {
   const secs = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1000));
   if (secs < 90) return `${secs}s`;
@@ -78,7 +83,7 @@ export function register(program: Command, ctx: TasksCommandContext): void {
         .filter((t) => !statuses || statuses.includes(t.status))
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
         .slice(0, Number(opts.limit) || 20);
-      if (opts.json) return console.log(JSON.stringify(rows, null, 2));
+      if (opts.json) return console.log(JSON.stringify(rows.map(withoutSecret), null, 2));
       if (rows.length === 0) return console.log("No tasks.");
       console.log(`${pad("ID", 18)} ${pad("STATUS", 16)} ${pad("AGE", 6)} ${pad("COST", 9)} PROMPT`);
       for (const t of rows) console.log(`${pad(t.id, 18)} ${pad(t.status, 16)} ${pad(age(t.createdAt), 6)} ${pad(`$${t.usage.costUsd.toFixed(4)}`, 9)} ${t.spec.prompt.replace(/\s+/g, " ").slice(0, 60)}`);
@@ -90,9 +95,7 @@ export function register(program: Command, ctx: TasksCommandContext): void {
     .option("--json", "print JSON")
     .action((id: string, opts: { json?: boolean }) => {
       const task = requireTask(store().store, id);
-      const { callbackSecret: _omit, ...spec } = task.spec;
-      const shown = { ...task, spec };
-      if (opts.json) return console.log(JSON.stringify(shown, null, 2));
+      if (opts.json) return console.log(JSON.stringify(withoutSecret(task), null, 2));
       console.log(`${task.id}  ${task.status}  agent=${task.agent}  cost=$${task.usage.costUsd.toFixed(4)} (${task.usage.costSource})  steps=${task.usage.steps}`);
       console.log(`prompt:   ${task.spec.prompt}`);
       if (task.lastActivity) console.log(`activity: ${task.lastActivity}`);
