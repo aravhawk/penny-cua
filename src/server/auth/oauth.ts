@@ -48,6 +48,7 @@ interface AuthorizeParams {
   scopes?: Scope[];
 }
 
+/** Unauthenticated registration is capped; when full, the oldest client without live tokens makes room, so strangers cannot evict a connected client. */
 const MAX_CLIENTS = 100;
 const CODE_TTL_MS = 60_000;
 const NO_STORE = { "Cache-Control": "no-store", Pragma: "no-cache" };
@@ -150,10 +151,18 @@ export class OAuthService {
       redirectUris: redirect_uris,
       createdAt: new Date(this.now()).toISOString(),
     };
-    this.clients.update((draft) => {
+    const now = this.now();
+    const inUse = new Set(this.opts.tokens.list().flatMap((t) => (t.oauthClientId && !t.revokedAt && (!t.expiresAt || Date.parse(t.expiresAt) > now) ? [t.oauthClientId] : [])));
+    const registered = this.clients.update((draft) => {
+      if (draft.clients.length >= MAX_CLIENTS) {
+        const idle = draft.clients.findIndex((c) => !inUse.has(c.clientId));
+        if (idle < 0) return false;
+        draft.clients.splice(idle, 1);
+      }
       draft.clients.push(client);
-      if (draft.clients.length > MAX_CLIENTS) draft.clients.splice(0, draft.clients.length - MAX_CLIENTS);
+      return true;
     });
+    if (!registered) return oauthError(503, "temporarily_unavailable", "too many registered clients; revoke unused ones with penny-cua token revoke");
     return {
       status: 201,
       headers: NO_STORE,

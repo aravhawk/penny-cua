@@ -1,9 +1,9 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, renameSync } from "node:fs";
+import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import type { Command } from "commander";
-import { ensureDirs, formatIssue, loadConfigLenient, saveConfigValue, type ConfigIssue, type LoadedConfig } from "../../config/load.js";
-import { normalizeUrl } from "../../config/url.js";
+import { ensureDirs, formatIssue, loadConfigLenient, saveConfigText, saveConfigValue, setConfigAside, type ConfigIssue, type LoadedConfig } from "../../config/load.js";
+import { parseWebUrl } from "../../config/url.js";
 import { checkAgent, checkBrowser, checkRuntime, probeAgent, type CheckResult } from "../../doctor/checks.js";
 import { AGENT_PRESETS, resolveAgentConfig } from "../../engine/acp/presets.js";
 import { buildAgentEnv } from "../../engine/acp/env.js";
@@ -25,9 +25,9 @@ export interface Prompter {
 export interface SetupSteps {
   say(text: string): void;
   prompt: Prompter;
-  /** Keys of the existing config file that are invalid (ignored until fixed). */
+  /** Settings of the existing configuration that are invalid (ignored until fixed). */
   configIssues: ConfigIssue[];
-  /** Save one config key, or remove it when text is undefined; returns the problems when the value is not acceptable, in which case nothing is written. */
+  /** Save one config key from typed text, or remove it when text is undefined; returns the problems when the value is not acceptable, in which case nothing is written. */
   setConfigValue(path: string[], text: string | undefined): ConfigIssue[];
   /** Move an unreadable config file aside (kept as a .bak copy). */
   discardConfig(): void;
@@ -40,6 +40,8 @@ export interface SetupSteps {
   saveAgent(agent: string): void;
   vault(): Promise<{ initialized: boolean; protection?: string }>;
   createVault(): Promise<boolean>;
+  /** Where the service reads PENNY_CUA_VAULT_PASSPHRASE and other secrets from. */
+  serviceEnvFile: string;
   serviceSupported: boolean;
   installService(): Promise<InstallResult>;
   createToken(name: string): Promise<{ token: string; url: string }>;
@@ -59,13 +61,18 @@ export interface SetupResult {
 const MAX_TRIES = 3;
 
 const show = (r: CheckResult): string => `  ✘ ${r.title}: ${r.detail}${r.fix ? `\n    fix: ${r.fix}` : ""}`;
+const showIssues = (issues: ConfigIssue[]): string => issues.map((p) => `  ✘ ${formatIssue(p)}`).join("\n");
 
-/** Walk through the invalid keys of an existing config: ask for a corrected value (re-asking when it is still wrong), or offer to remove the key. Returns a reason to stop when the file cannot be used at all. */
+/** Walk through the invalid settings: ask for a corrected value (re-asking when it is still wrong), or offer to remove the key. Returns a reason to stop when the file cannot be used at all. */
 async function repairConfig(steps: SetupSteps): Promise<string | undefined> {
   const { say, prompt } = steps;
-  say("Config: these settings in your config file are invalid and are ignored (the defaults apply) until fixed");
+  say("Config: these settings are invalid and are ignored (the defaults apply) until fixed");
   for (const issue of steps.configIssues) {
     say(`  ✘ ${formatIssue(issue)}`);
+    if (issue.env) {
+      say(`  Fix or unset the environment variable ${issue.env}; setup cannot change it.`);
+      continue;
+    }
     if (issue.path.length === 0) {
       if (!(await prompt.confirm("Move the unreadable file aside (a .bak copy is kept) and start from the defaults?", false))) return "Fix the config file, or let setup move it aside, then run penny-cua setup again.";
       steps.discardConfig();
@@ -79,7 +86,7 @@ async function repairConfig(steps: SetupSteps): Promise<string | undefined> {
       if (!answer) break;
       const problems = steps.setConfigValue(issue.path, answer);
       fixed = problems.length === 0;
-      say(fixed ? `  ✔ ${key} saved` : problems.map((p) => `  ✘ ${formatIssue(p)}`).join("\n"));
+      say(fixed ? `  ✔ ${key} saved` : showIssues(problems));
     }
     if (fixed) continue;
     if (await prompt.confirm(`Remove ${key} from the config so the default is used?`, false)) {
@@ -90,7 +97,46 @@ async function repairConfig(steps: SetupSteps): Promise<string | undefined> {
   return undefined;
 }
 
-/** First-run wizard: environment, agent and login, vault, background service, optional client token. Safe to run again. */
+/** Ask for the public address until it is valid, then save it. Blank keeps the current one. */
+async function askPublicUrl(steps: SetupSteps): Promise<void> {
+  const { say, prompt } = steps;
+  for (let attempt = 0; attempt < MAX_TRIES; attempt++) {
+    const answer = (await prompt.text("Public address other machines use to reach this server (a host like penny.example.com, or a full URL; Enter to keep local-only)", steps.publicUrl ?? "")).trim();
+    if (!answer || answer === steps.publicUrl) return;
+    const parsed = parseWebUrl(answer, { originOnly: true });
+    if (!parsed.ok) {
+      say(`  ✘ ${parsed.reason}`);
+      continue;
+    }
+    const problems = steps.setConfigValue(["server", "publicUrl"], parsed.url);
+    if (problems.length === 0) return say(`  ✔ Public address: ${parsed.url}`);
+    say(showIssues(problems));
+  }
+  say("  Public address left unchanged.");
+}
+
+/** Ask for a client name and create a token for it. */
+async function createClientToken(steps: SetupSteps): Promise<boolean> {
+  const { say, prompt } = steps;
+  for (let attempt = 0; attempt < MAX_TRIES; attempt++) {
+    const name = (await prompt.text("Name for this client (1-80 characters)", "my-agent")).trim();
+    if (name.length < 1 || name.length > 80) {
+      say("  ✘ A client name needs 1 to 80 characters.");
+      continue;
+    }
+    try {
+      const { token, url } = await steps.createToken(name);
+      say(`  ✔ Token for ${name} (shown once): ${token}\n    MCP endpoint: ${url}/mcp\n    Remote access through a Cloudflare Tunnel: docs/DEPLOYMENT.md`);
+      return true;
+    } catch (err) {
+      say(`  ✘ ${errorMessage(err)}`);
+      return false;
+    }
+  }
+  return false;
+}
+
+/** First-run wizard: environment, agent and login, vault, remote access, background service. Safe to run again. */
 export async function runSetup(steps: SetupSteps): Promise<SetupResult> {
   const { say, prompt } = steps;
   const result: SetupResult = { vault: "skipped", service: "skipped", token: false };
@@ -116,6 +162,7 @@ export async function runSetup(steps: SetupSteps): Promise<SetupResult> {
     say(missing.map(show).join("\n"));
     return { ...result, blocked: `Install ${agent}, then run penny-cua setup again.` };
   }
+  say(`  Starting ${agent} to check its login (the first start can take a minute while it downloads)…`);
   const probed = await steps.probe(agent);
   const failed = probed.find((r) => r.status === "fail");
   if (failed) {
@@ -135,7 +182,14 @@ export async function runSetup(steps: SetupSteps): Promise<SetupResult> {
     say(result.vault === "created" ? "  ✔ Vault created" : "  ✘ Vault creation failed; run penny-cua vault init later");
   } else say("  Skipped. Run penny-cua vault init when you want one.");
 
-  say("4/5 Background service");
+  say("4/5 Other agents");
+  if (await prompt.confirm("Create a token so another agent (Claude Code, Cursor, ...) can hand tasks to penny-cua?", false)) {
+    await askPublicUrl(steps);
+    result.token = await createClientToken(steps);
+    if (!result.token) say("  No token created. penny-cua token create <name> makes one later.");
+  } else say("  Skipped. penny-cua token create <name> makes one later.");
+
+  say("5/5 Background service");
   if (!steps.serviceSupported) {
     result.service = "unsupported";
     say("  Not supported on this system; run penny-cua serve under your own process manager.");
@@ -145,8 +199,9 @@ export async function runSetup(steps: SetupSteps): Promise<SetupResult> {
       result.service = "installed";
       say(`  ✔ Service ${installed.running ? "running" : "installed"} (${installed.unitFile})`);
       for (const note of installed.notes) say(`    ${note}`);
-      if (vault.initialized && vault.protection && vault.protection !== "keyfile") {
-        say("    The service cannot prompt for a vault passphrase. For a passphrase vault put PENNY_CUA_VAULT_PASSPHRASE in ~/.penny-cua/service.env (mode 600); if the OS keychain is not reachable from a background service, run penny-cua vault passwd --method keyfile.");
+      const protection = result.vault === "created" ? (await steps.vault()).protection : vault.protection;
+      if (protection && protection !== "keyfile") {
+        say(`    A background service cannot type a vault passphrase. For a passphrase vault put PENNY_CUA_VAULT_PASSPHRASE=... in ${steps.serviceEnvFile} (mode 600), then penny-cua service restart; if the OS keychain is not reachable from the service, run penny-cua vault passwd --method keyfile.`);
       }
     } catch (err) {
       result.service = "failed";
@@ -154,61 +209,27 @@ export async function runSetup(steps: SetupSteps): Promise<SetupResult> {
     }
   } else say("  Skipped. Run penny-cua service install any time.");
 
-  say("5/5 Other agents");
-  if (await prompt.confirm("Create a token so another agent (Claude Code, Cursor, ...) can hand tasks to penny-cua?", false)) {
-    for (let attempt = 0; attempt < MAX_TRIES; attempt++) {
-      const answer = (await prompt.text("Public address other machines use to reach this server (a host like penny.example.com or a full URL; Enter to keep local-only)", steps.publicUrl ?? "")).trim();
-      if (!answer || answer === steps.publicUrl) break;
-      const normalized = normalizeUrl(answer);
-      if (!normalized) {
-        say(`  ✘ "${answer}" is not a web address; try something like https://penny.example.com`);
-        continue;
-      }
-      const problems = steps.setConfigValue(["server", "publicUrl"], normalized);
-      if (problems.length === 0) {
-        say(`  ✔ Public address: ${normalized}`);
-        break;
-      }
-      say(problems.map((p) => `  ✘ ${formatIssue(p)}`).join("\n"));
-    }
-    for (let attempt = 0; attempt < MAX_TRIES && !result.token; attempt++) {
-      const name = (await prompt.text("Name for this client (1-80 characters)", "my-agent")).trim();
-      if (name.length < 1 || name.length > 80) {
-        say("  ✘ A client name needs 1 to 80 characters.");
-        continue;
-      }
-      try {
-        const { token, url } = await steps.createToken(name);
-        result.token = true;
-        say(`  ✔ Token for ${name} (shown once): ${token}\n    MCP endpoint: ${url}/mcp\n    Remote access through a Cloudflare Tunnel: docs/DEPLOYMENT.md`);
-      } catch (err) {
-        say(`  ✘ ${errorMessage(err)}`);
-        break;
-      }
-    }
-    if (!result.token) say("  No token created. penny-cua token create <name> makes one later.");
-  } else say("  Skipped. penny-cua token create <name> makes one later.");
-
   say(`\nDone. Try: penny-cua run "Open news.ycombinator.com and return the top 3 titles as JSON"`);
   return result;
 }
 
 function readlinePrompter(): Prompter & { close(): void } {
   const rl = createInterface({ input: process.stdin, output: process.stderr });
+  const ask = async <T>(question: string, read: (answer: string) => T | undefined, fallback: T, retry: string): Promise<T> => {
+    for (let attempt = 0; attempt < MAX_TRIES; attempt++) {
+      const answer = (await rl.question(question)).trim();
+      if (answer === "") return fallback;
+      const value = read(answer);
+      if (value !== undefined) return value;
+      console.error(`  "${answer}": ${retry}`);
+    }
+    return fallback;
+  };
   return {
-    async confirm(question, fallback) {
-      const answer = (await rl.question(`${question} [${fallback ? "Y/n" : "y/N"}] `)).trim().toLowerCase();
-      return answer === "" ? fallback : answer.startsWith("y");
-    },
-    async choose(question, options, fallback) {
-      for (let attempt = 0; attempt < MAX_TRIES; attempt++) {
-        const answer = (await rl.question(`${question} (${options.join(", ")}) [${fallback}] `)).trim();
-        if (answer === "") return fallback;
-        if (options.includes(answer)) return answer;
-        console.error(`  "${answer}" is not one of: ${options.join(", ")}`);
-      }
-      return fallback;
-    },
+    confirm: (question, fallback) =>
+      ask(`${question} [${fallback ? "Y/n" : "y/N"}] `, (a) => ({ y: true, yes: true, n: false, no: false })[a.toLowerCase()], fallback, "answer y or n"),
+    choose: (question, options, fallback) =>
+      ask(`${question} (${options.map((o, i) => `${i + 1}) ${o}`).join(", ")}) [${fallback}] `, (a) => (options.includes(a) ? a : options[Number(a) - 1]), fallback, `choose one of: ${options.join(", ")}`),
     async text(question, fallback) {
       return (await rl.question(fallback ? `${question} [${fallback}] ` : `${question}: `)).trim() || fallback;
     },
@@ -230,17 +251,21 @@ export function register(program: Command, load: () => LoadedConfig): void {
     .option("-a, --agent <name>", "agent to set up (default: the configured one)")
     .action(async (o: { yes?: boolean; agent?: string }) => {
       const loaded = load();
-      const { config, paths } = loaded;
-      const configFile = program.opts<{ config?: string }>().config ?? process.env["PENNY_CUA_CONFIG"] ?? paths.config;
+      const { config, paths, location } = loaded;
+      const agentNames = [...new Set([...Object.keys(AGENT_PRESETS), ...Object.keys(config.agents)])];
+      if (o.agent && !agentNames.includes(o.agent)) {
+        console.error(`penny-cua: unknown agent "${o.agent}". Choose one of: ${agentNames.join(", ")}`);
+        process.exitCode = 2;
+        return;
+      }
       if (!o.yes && !process.stdin.isTTY) {
         console.error("penny-cua: setup asks questions and needs a terminal. Use --yes to accept the defaults.");
         process.exitCode = 2;
         return;
       }
       ensureDirs(paths);
-      const interactive = !o.yes;
-      const prompter = interactive ? readlinePrompter() : undefined;
-      const context = () => serviceContext(loaded);
+      const prompter = o.yes ? undefined : readlinePrompter();
+      const childEnv = { ...process.env, PENNY_CUA_HOME: paths.home, PENNY_CUA_CONFIG: location };
       try {
         const result = await runSetup({
           say: (text) => console.log(text),
@@ -251,41 +276,28 @@ export function register(program: Command, load: () => LoadedConfig): void {
             const agent = resolveAgentConfig(config, name);
             return probeAgent({ command: agent.command, args: agent.args, env: buildAgentEnv(agent.env) });
           },
-          configIssues: loaded.issues ?? [],
-          setConfigValue: (path, text) => {
-            if (text === undefined) return saveConfigValue(configFile, path, undefined);
-            const asText = saveConfigValue(configFile, path, text);
-            if (asText.length === 0) return [];
-            const asJson = (() => {
-              try {
-                return JSON.parse(text) as unknown;
-              } catch {
-                return text;
-              }
-            })();
-            return asJson === text || saveConfigValue(configFile, path, asJson).length > 0 ? asText : [];
-          },
-          discardConfig: () => {
-            if (existsSync(configFile)) renameSync(configFile, `${configFile}.bak`);
-          },
+          configIssues: (loaded.issues ?? []).filter((issue) => issue.env || issue.path.length > 0 || loaded.file),
+          setConfigValue: (path, text) => (text === undefined ? saveConfigValue(location, path, undefined) : saveConfigText(location, path, text)),
+          discardConfig: () => setConfigAside(location),
           publicUrl: config.server.publicUrl,
           savedAgent: () => o.agent,
-          saveAgent: (agent) => void saveConfigValue(configFile, ["defaultAgent"], agent),
+          saveAgent: (agent) => void saveConfigValue(location, ["defaultAgent"], agent),
           vault: async () => {
             const info = await openVaultForCli({ paths }).info();
             return { initialized: info.initialized, ...(info.protection ? { protection: info.protection } : {}) };
           },
           createVault: async () => {
             const self = selfCommand(["vault", "init"]);
-            return spawnSync(self.command, self.args, { stdio: "inherit" }).status === 0;
+            return spawnSync(self.command, self.args, { stdio: "inherit", env: childEnv }).status === 0;
           },
+          serviceEnvFile: join(paths.home, "service.env"),
           serviceSupported: process.platform === "linux" || process.platform === "darwin",
-          installService: () => installService(context()),
+          installService: () => installService(serviceContext(loadConfigLenient({ file: location, home: paths.home }))),
           createToken: async (name) => {
-            const { token } = await new TokenStore(paths.tokensFile, { defaultTtlDays: config.server.tokenTtlDays }).create({ name, scopes: parseScopes("tasks") });
-            return { token, url: serverBaseUrl(loadConfigLenient({ file: configFile, home: paths.home }).config) };
+            const { token } = new TokenStore(paths.tokensFile, { defaultTtlDays: config.server.tokenTtlDays }).create({ name, scopes: parseScopes("tasks") });
+            return { token, url: serverBaseUrl(loadConfigLenient({ file: location, home: paths.home }).config) };
           },
-          agentNames: Object.keys(AGENT_PRESETS),
+          agentNames,
           defaultAgent: config.defaultAgent,
         });
         if (result.blocked) {

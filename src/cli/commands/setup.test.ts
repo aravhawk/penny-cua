@@ -10,7 +10,7 @@ function steps(over: Partial<SetupSteps> = {}, answers: { confirm?: boolean[]; a
   const said: string[] = [];
   const saved: string[] = [];
   const actions: string[] = [];
-  const confirms = [...(answers.confirm ?? [true, true, false])];
+  const confirms = [...(answers.confirm ?? [true, false, true])];
   const written: Array<{ path: string[]; text: string | undefined }> = [];
   const texts = Object.fromEntries(Object.entries(answers.text ?? {}).map(([k, v]) => [k, [...v]]));
   const prompt: Prompter = {
@@ -37,6 +37,7 @@ function steps(over: Partial<SetupSteps> = {}, answers: { confirm?: boolean[]; a
       saveAgent: (a) => saved.push(a),
       vault: async () => ({ initialized: false }),
       createVault: async () => (actions.push("vault"), true),
+      serviceEnvFile: "/home/pi/.penny-cua/service.env",
       serviceSupported: true,
       installService: async () => (actions.push("service"), { unitFile: "/u/penny-cua.service", running: true, notes: ["Enabled lingering."] }),
       createToken: async (name) => (actions.push(`token:${name}`), { token: "pc_abc", url: "http://127.0.0.1:8787" }),
@@ -95,9 +96,24 @@ describe("runSetup", () => {
   });
 
   it("warns that a background service cannot prompt for a vault passphrase", async () => {
-    const t = steps({ vault: async () => ({ initialized: true, protection: "passphrase" }) }, { confirm: [true, false] });
+    const t = steps({ vault: async () => ({ initialized: true, protection: "passphrase" }) }, { confirm: [false, true] });
     await runSetup(t.steps);
-    expect(t.said.join("\n")).toContain("service.env");
+    expect(t.said.join("\n")).toContain("/home/pi/.penny-cua/service.env");
+  });
+
+  it("asks for the public address before the service starts, so the service picks it up", async () => {
+    const order: string[] = [];
+    const t = steps({ setConfigValue: (path) => (order.push(path.join(".")), []), installService: async () => (order.push("service"), { unitFile: "/u", running: true, notes: [] }) }, { confirm: [true, true, true], text: { "Public address": ["penny.example.com"] } });
+    await runSetup(t.steps);
+    expect(order).toEqual(["server.publicUrl", "service"]);
+  });
+
+  it("says that an environment variable must be fixed outside setup and carries on", async () => {
+    const t = steps({ configIssues: [{ path: [], env: "PENNY_CUA_HEADLESS", message: "must be 1, true, 0, false or auto" }] });
+    const result = await runSetup(t.steps);
+    expect(result.blocked).toBeUndefined();
+    expect(t.said.join("\n")).toContain("environment variable PENNY_CUA_HEADLESS");
+    expect(t.actions).not.toContain("discard");
   });
 
   describe("the public address", () => {
@@ -114,7 +130,7 @@ describe("runSetup", () => {
       const t = steps({}, { ...ask, text: { "Public address": ["not a url", "ftp://nope", "https://ok.example.com/"] } });
       await runSetup(t.steps);
       expect(t.written).toEqual([{ path: ["server", "publicUrl"], text: "https://ok.example.com" }]);
-      expect(t.said.join("\n")).toContain('"not a url" is not a web address');
+      expect(t.said.join("\n")).toContain('"not a url" contains spaces');
     });
 
     it("asks again when the value is rejected on save", async () => {
@@ -174,7 +190,7 @@ describe("runSetup", () => {
     });
 
     it("keeps the setting untouched when skipped and removing is declined, then carries on", async () => {
-      const t = steps({ configIssues: [issue] }, { confirm: [false, true, true, false] });
+      const t = steps({ configIssues: [issue] }, { confirm: [false, true, false, true] });
       const result = await runSetup(t.steps);
       expect(t.written).toEqual([]);
       expect(result.blocked).toBeUndefined();
@@ -183,7 +199,7 @@ describe("runSetup", () => {
     });
 
     it("removes the key when asked to", async () => {
-      const t = steps({ configIssues: [issue] }, { confirm: [true, true, true, false] });
+      const t = steps({ configIssues: [issue] }, { confirm: [true, true, false, true] });
       await runSetup(t.steps);
       expect(t.written).toEqual([{ path: ["server", "port"], text: undefined }]);
     });

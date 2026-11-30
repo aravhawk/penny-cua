@@ -8,8 +8,8 @@
 #   cloudflared tunnel --config deploy/cloudflared/config.yml run penny-cua
 #
 # Then set in ~/.penny-cua/config.json:
-#   "server": { "publicUrl": "https://penny.example.com", "trustProxy": true,
-#               "allowedHosts": ["penny.example.com"] }
+#   "server": { "publicUrl": "https://penny.example.com" }
+# (penny-cua setup asks for it when it creates a client token)
 tunnel: penny-cua
 credentials-file: /home/pi/.cloudflared/REPLACE-WITH-TUNNEL-ID.json
 

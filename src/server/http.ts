@@ -75,8 +75,15 @@ function normalizeIp(raw: string): string {
   return raw.startsWith("::ffff:") && isIP(raw.slice(7)) === 4 ? raw.slice(7) : raw;
 }
 
-function clientIp(req: IncomingMessage, trustProxy: boolean): string {
-  if (trustProxy) {
+const isLoopback = (ip: string): boolean => ip === "::1" || ip.startsWith("127.");
+
+/** Proxy headers count when trustProxy is true, or with "auto" when the peer is this machine (a local tunnel such as cloudflared). */
+function trustsProxy(req: IncomingMessage, trustProxy: boolean | "auto"): boolean {
+  return trustProxy === true || (trustProxy === "auto" && isLoopback(normalizeIp(req.socket.remoteAddress ?? "")));
+}
+
+function clientIp(req: IncomingMessage, trustProxy: boolean | "auto"): string {
+  if (trustsProxy(req, trustProxy)) {
     const cf = req.headers["cf-connecting-ip"];
     if (typeof cf === "string" && isIP(cf.trim())) return normalizeIp(cf.trim());
     const xff = req.headers["x-forwarded-for"];
@@ -135,8 +142,8 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
   }
 
   const baseUrl = (req: IncomingMessage): string => {
-    if (cfg.publicUrl) return cfg.publicUrl.replace(/\/+$/, "");
-    const proto = cfg.trustProxy && req.headers["x-forwarded-proto"] === "https" ? "https" : "http";
+    if (cfg.publicUrl) return cfg.publicUrl;
+    const proto = trustsProxy(req, cfg.trustProxy) && req.headers["x-forwarded-proto"] === "https" ? "https" : "http";
     return `${proto}://${req.headers.host ?? "localhost"}`;
   };
 

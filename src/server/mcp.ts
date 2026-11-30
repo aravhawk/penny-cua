@@ -8,6 +8,7 @@ import type { Logger } from "../util/logger.js";
 import { describeText, type AuditLog, type AuditOutcome } from "./auth/audit.js";
 import { hasScope } from "./auth/tokens.js";
 import { truncate } from "../util/text.js";
+import { VERSION } from "../version.js";
 
 /** The authenticated caller a per-request MCP server acts for. */
 interface Principal {
@@ -150,7 +151,7 @@ function toolError(err: unknown, requestId: string | undefined, logger: Logger):
 export function createMcpServer(deps: McpDeps): McpServer {
   const { engine, vault, principal, logger } = deps;
   const waitCap = deps.waitCapSec ?? DEFAULT_WAIT_CAP_SEC;
-  const server = new McpServer({ name: "penny-cua", version: "0.1.0" }, { instructions: INSTRUCTIONS });
+  const server = new McpServer({ name: "penny-cua", version: VERSION }, { instructions: INSTRUCTIONS });
   const isAdmin = hasScope(principal.scopes, "admin");
 
   type Note = (m: { taskId?: string; detail?: string }) => void;
@@ -175,7 +176,7 @@ export function createMcpServer(deps: McpDeps): McpServer {
 
   const loadTask = async (id: string): Promise<Task> => {
     const task = await engine.getTask(id);
-    if (!task || !(isAdmin || !task.clientId || task.clientId === principal.name)) throw new NotFoundError(`task ${id}`);
+    if (!task || !(isAdmin || task.clientId === principal.name)) throw new NotFoundError(`task ${id}`);
     return task;
   };
 
@@ -268,6 +269,7 @@ export function createMcpServer(deps: McpDeps): McpServer {
       },
       guarded("start_task", async (args: { prompt: string; wait?: number } & Omit<TaskSpec, "prompt">, note) => {
         const { wait, ...rest } = args;
+        if (rest.resumeFrom) await loadTask(rest.resumeFrom);
         const task = await engine.startTask(rest, { clientId: principal.name });
         note({ taskId: task.id, detail: describeText(args.prompt) });
         if (!wait) return json(taskView(task));

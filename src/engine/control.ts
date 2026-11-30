@@ -1,7 +1,10 @@
 import { chmodSync, existsSync, unlinkSync } from "node:fs";
 import { createServer, request, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { join } from "node:path";
-import type { Engine, TaskSpec } from "../types.js";
+import { connect } from "node:net";
+import { dirname, join } from "node:path";
+import { isTerminal, type Answer, type Engine, type Task, type TaskEvent, type TaskSpec } from "../types.js";
+import { sleep } from "../util/time.js";
+import { TaskStore } from "./store.js";
 import { errorMessage, PennyError } from "../util/errors.js";
 import { readJsonObject, sendJson as reply } from "../util/http.js";
 import type { Logger } from "../util/logger.js";
@@ -22,17 +25,42 @@ export class DaemonNotRunningError extends PennyError {
   }
 }
 
+/** Another process already runs the engine on this state directory; a second one would re-queue or fail its running tasks. */
+export class EngineBusyError extends PennyError {
+  constructor(home: string) {
+    super(`another penny-cua process (the background service or a serve) is already running tasks from ${home}`, "engine_busy", 409, "Use that one (penny-cua run hands its task to it), or stop it first: penny-cua service status");
+  }
+}
+
 const MAX_BODY = 1_048_576;
 
+/** True when a live daemon accepts connections on the control socket. */
+export function daemonRunning(runDir: string): Promise<boolean> {
+  const socket = controlSocketPath(runDir);
+  if (!existsSync(socket)) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const probe = connect(socket);
+    const done = (alive: boolean): void => {
+      probe.destroy();
+      resolve(alive);
+    };
+    probe.setTimeout(1000, () => done(false));
+    probe.once("connect", () => done(true));
+    probe.once("error", () => done(false));
+  });
+}
+
 /**
- * Local control API for the CLI (`tasks answer|cancel`) over a unix socket in the run directory
- * (mode 0600, so only the daemon's user can use it; no token needed).
+ * Local control API for the CLI (`run`, `tasks answer|cancel`) over a unix socket in the run directory
+ * (mode 0600, so only the daemon's user can use it; no token needed). The socket is also the engine's
+ * ownership lock: while another live process holds it this throws {@link EngineBusyError}; only a stale one is replaced.
  *
  * Routes: `GET /tasks`, `GET /tasks/:id`, `POST /tasks` (a TaskSpec), `POST /tasks/:id/cancel {reason?}`,
  * `POST /tasks/:id/answer {questionId?, value, by?}`, `POST /tasks/:id/message {text}`.
  */
 export async function startControlServer(engine: Engine, runDir: string, logger: Logger): Promise<ControlServer> {
   const socket = controlSocketPath(runDir);
+  if (await daemonRunning(runDir)) throw new EngineBusyError(dirname(runDir));
   if (existsSync(socket)) unlinkSync(socket);
 
   const handle = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
@@ -76,7 +104,7 @@ export async function startControlServer(engine: Engine, runDir: string, logger:
     });
   });
   await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
+    server.once("error", (err: NodeJS.ErrnoException) => reject(err.code === "EADDRINUSE" ? new EngineBusyError(dirname(runDir)) : err));
     server.listen(socket, () => resolve());
   });
   chmodSync(socket, 0o600);
@@ -116,4 +144,37 @@ export function controlRequest<T>(runDir: string, method: "GET" | "POST", path: 
     if (payload) req.write(payload);
     req.end();
   });
+}
+
+export type DaemonClient = Pick<Engine, "startTask" | "getTask" | "waitTask" | "cancelTask" | "answerQuestion" | "events">;
+
+/** The running daemon seen through its control socket, with events read from the task store on disk. */
+export function daemonClient(runDir: string, tasksDir: string, pollMs = 500): DaemonClient {
+  const store = new TaskStore(tasksDir, { add: () => undefined, redact: (t: string) => t, redactValue: <T>(v: T) => v });
+  const getTask = (id: string): Promise<Task> => controlRequest<Task>(runDir, "GET", `/tasks/${encodeURIComponent(id)}`);
+  return {
+    startTask: (spec) => controlRequest<Task>(runDir, "POST", "/tasks", spec),
+    getTask,
+    cancelTask: (id, reason) => controlRequest<Task>(runDir, "POST", `/tasks/${encodeURIComponent(id)}/cancel`, { reason }),
+    answerQuestion: (id, questionId, answer: Answer) => controlRequest<Task>(runDir, "POST", `/tasks/${encodeURIComponent(id)}/answer`, { questionId, value: answer.value, by: answer.by ?? "cli" }),
+    async waitTask(id, opts = {}) {
+      const until = Date.now() + (opts.timeoutMs ?? 30_000);
+      for (;;) {
+        const task = await getTask(id);
+        if (isTerminal(task.status) || (opts.until === "done_or_question" && task.status === "waiting_input") || Date.now() >= until) return task;
+        await sleep(pollMs);
+      }
+    },
+    async *events(id, opts = {}): AsyncGenerator<TaskEvent> {
+      let seq = opts.afterSeq ?? 0;
+      while (!opts.signal?.aborted) {
+        for (const event of store.readEvents(id, seq)) {
+          seq = event.seq;
+          yield event;
+          if (event.type === "status" && isTerminal(event.status)) return;
+        }
+        await sleep(pollMs, opts.signal).catch(() => undefined);
+      }
+    },
+  };
 }

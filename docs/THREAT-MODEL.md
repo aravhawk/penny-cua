@@ -37,7 +37,7 @@ What penny-cua protects, from whom, and what it does not. Report vulnerabilities
 ## Hardening checklist
 
 1. One token per caller, with the narrowest scopes. Use `vault:*` scopes only when needed.
-2. Bind to 127.0.0.1; expose through a tunnel; set `publicUrl`, `trustProxy`, `allowedHosts`.
+2. Bind to 127.0.0.1; expose through a tunnel; set `publicUrl` (and `allowedHosts` for any other name). Leave `trustProxy` on `auto` so proxy headers are trusted only from the local tunnel.
 3. Run as a dedicated user; keep `permissions: "allow-computer-use"`.
 4. Set `limits.budgetUsd`, `limits.dailyBudgetUsd`, `limits.maxSteps`.
 5. Back up the vault (`penny-cua vault export`), rotate tokens (`penny-cua token rotate`), skim `auth/audit.log`.

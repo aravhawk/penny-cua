@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import type { Command } from "commander";
 import { createApp } from "../../app.js";
 import { describeWindow, isPeak } from "../../engine/index.js";
+import { daemonClient, daemonRunning, type DaemonClient } from "../../engine/control.js";
 import { isTerminal, type Question, type Task, type TaskEvent, type TaskSpec } from "../../types.js";
 import { errorMessage } from "../../util/errors.js";
 import type { LoadedConfig } from "../../config/load.js";
@@ -70,7 +71,7 @@ async function askOnTty(q: Question): Promise<string> {
 export function register(program: Command, load: () => LoadedConfig): void {
   program
     .command("run <prompt...>")
-    .description("Run one task in-process and print the result (the quickest way to try penny-cua)")
+    .description("Run one task and print the result (the quickest way to try penny-cua; uses the background service when it runs)")
     .option("-a, --agent <name>", "ACP agent preset or config key")
     .option("-m, --model <id>", "model override passed to the agent")
     .option("-u, --url <url>", "start page")
@@ -90,8 +91,10 @@ export function register(program: Command, load: () => LoadedConfig): void {
     .option("--no-interactive", "never prompt on the terminal: wait for answers via `penny-cua tasks answer`")
     .action(async (words: string[], o: RunOptions) => {
       const { config, paths } = load();
-      const logger = createLogger({ level: "warn" });
-      const app = await createApp({ config, paths, logger });
+      const delegated = await daemonRunning(paths.runDir);
+      const app = delegated ? undefined : await createApp({ config, paths, logger: createLogger({ level: "warn" }) });
+      const engine: DaemonClient = app?.engine ?? daemonClient(paths.runDir, paths.tasksDir);
+      const close = async (): Promise<void> => app?.close();
       const spec: TaskSpec = {
         prompt: words.join(" "),
         agent: o.agent,
@@ -115,14 +118,14 @@ export function register(program: Command, load: () => LoadedConfig): void {
 
       let task: Task;
       try {
-        task = await app.engine.startTask(spec, { clientId: "cli" });
+        task = await engine.startTask(spec, { clientId: "cli" });
       } catch (err) {
         console.error(`penny-cua: ${errorMessage(err)}`);
-        await app.close();
+        await close();
         process.exitCode = 2;
         return;
       }
-      say(`task ${task.id} (agent ${task.agent})`);
+      say(`task ${task.id} (agent ${task.agent})${delegated ? ", run by the background service" : ""}`);
       const offPeak = config.schedule.offPeak;
       if (offPeak.mode !== "off" && isPeak(new Date(), offPeak)) say(`note: DeepSeek peak pricing is in effect (${describeWindow(offPeak)})`);
 
@@ -132,12 +135,12 @@ export function register(program: Command, load: () => LoadedConfig): void {
         if (cancelling) process.exit(130);
         cancelling = true;
         say("cancelling… (Ctrl-C again to force quit)");
-        void app.engine.cancelTask(task.id, "interrupted from the terminal");
+        void engine.cancelTask(task.id, "interrupted from the terminal");
       });
 
       const answered = new Set<string>();
       const pump = (async () => {
-        for await (const event of app.engine.events(task.id, { signal: abort.signal })) {
+        for await (const event of engine.events(task.id, { signal: abort.signal })) {
           const text = line(event);
           if (text) say(text);
           if (event.type === "question" && !answered.has(event.question.id)) {
@@ -147,16 +150,16 @@ export function register(program: Command, load: () => LoadedConfig): void {
               continue;
             }
             const value = await askOnTty(event.question);
-            await app.engine.answerQuestion(task.id, event.question.id, { value, by: "cli" }).catch((e: unknown) => say(`  ! ${errorMessage(e)}`));
+            await engine.answerQuestion(task.id, event.question.id, { value, by: "cli" }).catch((e: unknown) => say(`  ! ${errorMessage(e)}`));
           }
         }
       })();
 
       let final = task;
-      while (!isTerminal(final.status)) final = await app.engine.waitTask(task.id, { timeoutMs: 30_000 });
+      while (!isTerminal(final.status)) final = await engine.waitTask(task.id, { timeoutMs: 30_000 });
       abort.abort();
       await pump.catch(() => undefined);
-      final = (await app.engine.getTask(task.id)) ?? final;
+      final = (await engine.getTask(task.id)) ?? final;
 
       if (o.json) console.log(JSON.stringify(final, null, 2));
       else {
@@ -164,7 +167,7 @@ export function register(program: Command, load: () => LoadedConfig): void {
         if (final.result?.data !== undefined) console.log(JSON.stringify(final.result.data, null, 2));
       }
       say(`${final.status} · ${formatUsage(final)}`);
-      await app.close();
+      await close();
       process.exitCode = final.status === "succeeded" ? 0 : 1;
     });
 }

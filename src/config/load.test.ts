@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { loadConfig, loadConfigLenient, saveConfigValue } from "./load.js";
+import { ConfigError, loadConfig, loadConfigLenient, saveConfigText, saveConfigValue, setConfigAside } from "./load.js";
 
 let dir: string;
 let file: string;
@@ -32,7 +32,7 @@ describe("loadConfig", () => {
     expect(loadConfig({ home: dir, file }).config.browser.headless).toBe(true);
     expect(loadConfig({ home: dir, file, overrides: { browser: { headless: false } } }).config.browser.headless).toBe(false);
     process.env["PENNY_CUA_HEADLESS"] = "bogus";
-    expect(loadConfig({ home: dir, file }).config.browser.headless).toBe("auto");
+    expect(() => loadConfig({ home: dir, file })).toThrow(/PENNY_CUA_HEADLESS: must be 1, true, 0, false or auto/);
   });
 });
 
@@ -47,13 +47,67 @@ describe("web addresses in the config", () => {
     expect(() => loadConfig({ home: dir, file })).toThrow(/publicUrl/);
   });
 
+  it("keeps only the origin of server.publicUrl, so the MCP endpoint never becomes /mcp/mcp", () => {
+    writeFileSync(file, JSON.stringify({ server: { publicUrl: "https://cc.example.com/mcp/" } }));
+    expect(loadConfig({ home: dir, file }).config.server.publicUrl).toBe("https://cc.example.com");
+  });
+
+  it("keeps the query string of a webhook URL", () => {
+    writeFileSync(file, JSON.stringify({ callbacks: { url: "hooks.example.com/notify?token=abc&channel=ops" } }));
+    expect(loadConfig({ home: dir, file }).config.callbacks.url).toBe("https://hooks.example.com/notify?token=abc&channel=ops");
+  });
+
+  it("refuses credentials in a URL", () => {
+    writeFileSync(file, JSON.stringify({ server: { publicUrl: "https://user:pw@cc.example.com" } }));
+    expect(() => loadConfig({ home: dir, file })).toThrow(/user name and password/);
+  });
+
   it("reduces allowedHosts entries to host names", () => {
     writeFileSync(file, JSON.stringify({ server: { allowedHosts: ["https://cc.example.com/", " other.example.com "] } }));
     expect(loadConfig({ home: dir, file }).config.server.allowedHosts).toEqual(["cc.example.com", "other.example.com"]);
   });
 });
 
+describe("loadConfig errors", () => {
+  it("names every problem in one ConfigError", () => {
+    writeFileSync(file, JSON.stringify({ server: { port: "abc", publicUrl: "a b" } }));
+    try {
+      loadConfig({ home: dir, file });
+      expect.unreachable();
+    } catch (err) {
+      expect(err).toBeInstanceOf(ConfigError);
+      expect((err as ConfigError).issues.map((i) => i.path.join("."))).toEqual(["server.port", "server.publicUrl"]);
+    }
+  });
+
+  it("insists that a file named with --config exists, but not the default one", () => {
+    expect(() => loadConfig({ home: dir, file, requireFile: true })).toThrow(/does not exist/);
+    expect(loadConfig({ home: dir, file }).config.defaultAgent).toBeTruthy();
+  });
+
+  it("refuses a file whose top level is not an object", () => {
+    writeFileSync(file, "[1]");
+    expect(() => loadConfig({ home: dir, file })).toThrow(/top level must be a JSON object/);
+  });
+});
+
 describe("loadConfigLenient", () => {
+  it("drops only the section a missing required key belongs to and keeps every other setting", () => {
+    writeFileSync(file, JSON.stringify({ defaultAgent: "opencode", server: { port: 9000 }, email: { imap: { host: 123, user: "me", password: "x" } } }));
+    const loaded = loadConfigLenient({ home: dir, file });
+    expect(loaded.issues?.map((i) => i.path.join("."))).toEqual(["email.imap.host"]);
+    expect(loaded.config.defaultAgent).toBe("opencode");
+    expect(loaded.config.server.port).toBe(9000);
+    expect(loaded.config.email.imap).toBeUndefined();
+  });
+
+  it("reports a bad PENNY_CUA_HEADLESS as an environment problem and uses the default", () => {
+    process.env["PENNY_CUA_HEADLESS"] = "maybe";
+    const loaded = loadConfigLenient({ home: dir, file });
+    expect(loaded.issues).toEqual([expect.objectContaining({ env: "PENNY_CUA_HEADLESS" })]);
+    expect(loaded.config.browser.headless).toBe("auto");
+  });
+
   it("returns the valid settings and names each invalid key instead of throwing", () => {
     writeFileSync(file, JSON.stringify({ defaultAgent: "opencode", server: { port: "abc", publicUrl: "not a url" } }));
     const loaded = loadConfigLenient({ home: dir, file });
@@ -77,6 +131,34 @@ describe("loadConfigLenient", () => {
     const loaded = loadConfigLenient({ home: dir, file });
     expect(loaded.issues).toEqual([]);
     expect(loaded.config.server.publicUrl).toBe("https://cc.example.com");
+  });
+});
+
+describe("saveConfigText", () => {
+  const read = (): Record<string, unknown> => JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+
+  it("stores numbers and booleans as JSON and everything else as text", () => {
+    expect(saveConfigText(file, ["server", "port"], "9000")).toEqual([]);
+    expect(saveConfigText(file, ["server", "trustProxy"], "true")).toEqual([]);
+    expect(saveConfigText(file, ["defaultAgent"], "opencode")).toEqual([]);
+    expect(read()).toEqual({ server: { port: 9000, trustProxy: true }, defaultAgent: "opencode" });
+  });
+
+  it("stores digits as text when the key wants text", () => {
+    expect(saveConfigText(file, ["notifiers", "discord", "webhookUrl"], "12345")).toEqual([]);
+    expect(read()).toEqual({ notifiers: { discord: { webhookUrl: "12345" } } });
+  });
+
+  it("refuses a value that fits neither way", () => {
+    expect(saveConfigText(file, ["server", "port"], "99999")).not.toEqual([]);
+    expect(existsSync(file)).toBe(false);
+  });
+
+  it("moves an unreadable file aside", () => {
+    writeFileSync(file, "{ nope");
+    setConfigAside(file);
+    expect(existsSync(`${file}.bak`)).toBe(true);
+    expect(loadConfigLenient({ home: dir, file }).issues).toEqual([]);
   });
 });
 

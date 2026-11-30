@@ -83,12 +83,12 @@ ingress:
 ```
 
 ```json
-{ "server": { "host": "127.0.0.1", "publicUrl": "https://penny.example.com", "trustProxy": true } }
+{ "server": { "host": "127.0.0.1", "publicUrl": "https://penny.example.com" } }
 ```
 
 * Keep `host` on loopback; only `cloudflared` should reach the port.
 * `publicUrl` adds the tunnel hostname to the Host/Origin allowlist. Add other names to `allowedHosts` (entries without a port match any port).
-* `trustProxy: true` makes rate limiting and lockout use `CF-Connecting-IP` (else the rightmost `X-Forwarded-For` entry). Enable it only when the server is reachable solely through the proxy; otherwise clients can spoof their IP.
+* Rate limiting and lockout use `CF-Connecting-IP` (else the rightmost `X-Forwarded-For` entry) when the request comes from this machine, which is what a local `cloudflared` does (`trustProxy: "auto"`, the default). Without that every tunnelled client would share 127.0.0.1, and five bad tokens from anyone would lock everyone out. Set `trustProxy: true` only for a proxy on another host that is the sole way in, since any peer can then claim an address.
 * Cloudflare Access in front of the hostname is a good second layer, but service-token headers must still pass through for non-browser MCP clients.
 
 ## Hardening summary

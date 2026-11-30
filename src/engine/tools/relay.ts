@@ -4,6 +4,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult } fr
 import type { ToolResult } from "../../types.js";
 import { errorMessage } from "../../util/errors.js";
 import type { RpcToolInfo } from "./rpc-server.js";
+import { VERSION } from "../../version.js";
 
 const KEEPALIVE_MS = 10_000;
 
@@ -61,7 +62,7 @@ function toMcpResult(result: ToolResult): CallToolResult {
  * tool timeouts do not fire during a long human-in-the-loop wait.
  */
 export function createRelayServer(opts: RelayOptions): Server {
-  const server = new Server({ name: opts.name ?? "penny", version: "0.1.0" }, { capabilities: { tools: {} } });
+  const server = new Server({ name: opts.name ?? "penny", version: VERSION }, { capabilities: { tools: {} } });
 
   server.setRequestHandler(ListToolsRequestSchema, async () => {
     const { tools } = await rpcRequest<{ tools: RpcToolInfo[] }>(opts.endpoint, opts.token, "GET", "/tools");

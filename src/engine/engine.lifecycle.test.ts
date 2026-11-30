@@ -5,6 +5,7 @@ import { createHarness, type Harness } from "../../tests/helpers/engine-harness.
 import { EMPTY_USAGE, type Answer, type Notifier, type Question, type Task } from "../types.js";
 import { SecretRedactor } from "../util/redact.js";
 import { TaskStore } from "./store.js";
+import { EngineBusyError, daemonClient, daemonRunning } from "./control.js";
 
 const harnesses: Harness[] = [];
 function harness(...args: Parameters<typeof createHarness>): Harness {
@@ -83,6 +84,30 @@ describe("crash recovery", () => {
     const second = harness({ script: { turns: [] }, home: first.home });
     await second.engine.start();
     expect((await second.engine.getTask(started.id))?.status).toBe("failed");
+  });
+});
+
+describe("one engine per state directory", () => {
+  it("refuses a second engine while the first runs, and leaves its running task alone", async () => {
+    const first = harness({ script: { turns: [[{ hang: true }]] } });
+    const started = await first.engine.startTask({ prompt: "x" });
+    await first.engine.waitTask(started.id, { timeoutMs: 1500 });
+    const second = harness({ script: { turns: [] }, home: first.home });
+    await expect(second.engine.start()).rejects.toBeInstanceOf(EngineBusyError);
+    expect((await first.engine.getTask(started.id))?.status).toBe("running");
+    expect(await daemonRunning(join(first.home, "run"))).toBe(true);
+  });
+
+  it("lets the CLI hand a task to the running engine and follow it to the end", async () => {
+    const h = harness({ script: { turns: [[{ call: "penny.finish_task", args: { outcome: "success", summary: "done remotely" } }]] } });
+    await h.engine.start();
+    const client = daemonClient(join(h.home, "run"), join(h.home, "tasks"), 50);
+    const task = await client.startTask({ prompt: "x" });
+    expect(task.clientId).toBe("cli");
+    const statuses: string[] = [];
+    for await (const event of client.events(task.id)) if (event.type === "status") statuses.push(event.status);
+    expect(statuses.at(-1)).toBe("succeeded");
+    expect((await client.waitTask(task.id, { timeoutMs: 1000 })).result?.summary).toBe("done remotely");
   });
 });
 

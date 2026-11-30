@@ -5,6 +5,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult, type Tool } from "@modelcontextprotocol/sdk/types.js";
 import type { ResolvedBinary } from "./binary.js";
 import { allowedArguments, compactSnapshot, leanTools } from "./lean.js";
+import { VERSION } from "../version.js";
 
 export type RedactFn = (text: string) => Promise<string>;
 
@@ -66,7 +67,7 @@ export interface ProxyOptions {
  * result, so the agent cannot read back a filled password via eval/get_value/snapshots.
  */
 export async function runBrowserProxy(opts: ProxyOptions): Promise<void> {
-  const client = new Client({ name: "penny-cua-browser-proxy", version: "0.1.0" });
+  const client = new Client({ name: "penny-cua-browser-proxy", version: VERSION });
   const transport = new StdioClientTransport({
     command: opts.upstream.command,
     args: [...opts.upstream.args, ...opts.upstreamArgs],
@@ -85,7 +86,7 @@ export async function runBrowserProxy(opts: ProxyOptions): Promise<void> {
   const lean = opts.lean !== false;
   const surface = lean ? leanTools(tools) : { tools, instructions: client.getInstructions() };
   const maxChars = opts.maxOutputChars ?? 0;
-  const server = new Server({ name: "browser", version: "0.1.0" }, { capabilities: { tools: {} }, ...(surface.instructions ? { instructions: surface.instructions } : {}) });
+  const server = new Server({ name: "browser", version: VERSION }, { capabilities: { tools: {} }, ...(surface.instructions ? { instructions: surface.instructions } : {}) });
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: surface.tools }));
   server.setRequestHandler(CallToolRequestSchema, async (req) => {
     const { name, arguments: given } = req.params;

@@ -32,7 +32,6 @@ export function systemdUnit(spec: UnitSpec): string {
     "Type=simple",
     `ExecStart=${exec}`,
     ...Object.entries(env).map(([key, value]) => `Environment=${quoteSystemd(`${key}=${value}`)}`),
-    "EnvironmentFile=-%h/.penny-cua/service.env",
     "Restart=on-failure",
     "RestartSec=5",
     "TimeoutStopSec=30",

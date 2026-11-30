@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { normalizeUrl } from "./url.js";
+import { parseWebUrl } from "./url.js";
 
-describe("normalizeUrl", () => {
+describe("parseWebUrl", () => {
   it.each([
     ["cc.example.com", "https://cc.example.com"],
     ["  cc.example.com  ", "https://cc.example.com"],
@@ -9,15 +9,29 @@ describe("normalizeUrl", () => {
     ["https://cc.example.com//", "https://cc.example.com"],
     ["HTTPS://CC.example.com", "https://cc.example.com"],
     ["cc.example.com:8443/mcp/", "https://cc.example.com:8443/mcp"],
+    ["https://hooks.example.com/notify?token=abc&channel=ops", "https://hooks.example.com/notify?token=abc&channel=ops"],
     ["http://cc.example.com", "http://cc.example.com"],
     ["localhost:8787", "http://localhost:8787"],
     ["127.0.0.1:8787", "http://127.0.0.1:8787"],
     ["[::1]:8787", "http://[::1]:8787"],
   ])("%j becomes %j", (input, expected) => {
-    expect(normalizeUrl(input)).toBe(expected);
+    expect(parseWebUrl(input)).toEqual({ ok: true, url: expected });
   });
 
-  it.each(["", "   ", "not a url", "ftp://example.com", "mailto:a@b.c", "https://", "http://exa mple.com"])("rejects %j", (input) => {
-    expect(normalizeUrl(input)).toBeUndefined();
+  it("keeps only the origin when asked", () => {
+    expect(parseWebUrl("cc.example.com/mcp?x=1", { originOnly: true })).toEqual({ ok: true, url: "https://cc.example.com" });
+  });
+
+  it.each([
+    ["", /enter a host/],
+    ["   ", /enter a host/],
+    ["not a url", /spaces/],
+    ["ftp://example.com", /use https/],
+    ["https://user:pw@example.com", /user name and password/],
+    ["https://", /not a web address/],
+  ])("rejects %j with a reason", (input, reason) => {
+    const parsed = parseWebUrl(input);
+    expect(parsed.ok).toBe(false);
+    expect(parsed.ok ? "" : parsed.reason).toMatch(reason);
   });
 });

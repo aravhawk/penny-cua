@@ -10,6 +10,7 @@ import { detectDesktop } from "../desktop/detect.js";
 import type { ServiceStatus } from "../service/manager.js";
 import { readUpdateState } from "../update/state.js";
 import { detectInstall } from "../update/updater.js";
+import { VERSION } from "../version.js";
 
 type CheckStatus = "pass" | "warn" | "fail" | "info";
 
@@ -127,10 +128,10 @@ export function checkAgent(config: Config, resolve: (name: string) => { command:
 }
 
 /** Minimal JSON-RPC handshake against the agent: initialize, then session/new to prove authentication works. */
-export async function probeAgent(spec: { command: string; args: string[]; env?: Record<string, string> }, timeoutMs = 30_000): Promise<CheckResult[]> {
+export async function probeAgent(spec: { command: string; args: string[]; env?: Record<string, string> }, timeoutMs = 90_000): Promise<CheckResult[]> {
   return new Promise((resolve) => {
     const results: CheckResult[] = [];
-    const child = spawn(spec.command, spec.args, { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, ...spec.env } as NodeJS.ProcessEnv, cwd: process.cwd() });
+    const child = spawn(spec.command, spec.args, { stdio: ["pipe", "pipe", "pipe"], env: spec.env ?? process.env, cwd: process.cwd(), detached: process.platform !== "win32" });
     let buf = "";
     let stage: "init" | "session" | "done" = "init";
     const finish = (extra?: CheckResult) => {
@@ -138,7 +139,12 @@ export async function probeAgent(spec: { command: string; args: string[]; env?: 
       stage = "done";
       clearTimeout(timer);
       if (extra) results.push(extra);
-      child.kill("SIGTERM");
+      try {
+        if (child.pid !== undefined && process.platform !== "win32") process.kill(-child.pid, "SIGTERM");
+        else child.kill("SIGTERM");
+      } catch {
+        child.kill("SIGTERM");
+      }
       resolve(results);
     };
     const timer = setTimeout(() => finish(fail("agent-probe", "ACP handshake", `no response within ${timeoutMs / 1000}s`, "Run the agent command manually to see what it prints.")), timeoutMs);
@@ -171,7 +177,7 @@ export async function probeAgent(spec: { command: string; args: string[]; env?: 
         }
       }
     });
-    send(1, "initialize", { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "penny-cua-doctor", version: "0.1.0" } });
+    send(1, "initialize", { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "penny-cua-doctor", version: VERSION } });
   });
 }
 
@@ -183,6 +189,9 @@ export function checkServer(config: Config, paths: Paths): CheckResult[] {
   }
   if (config.server.host !== "127.0.0.1" && config.server.host !== "localhost" && !config.server.publicUrl) {
     results.push(warn("bind", "Network binding", `listening on ${config.server.host}`, "Bind to 127.0.0.1 and expose through a Cloudflare Tunnel (deploy/cloudflared)."));
+  }
+  if (config.server.publicUrl && config.server.trustProxy === false) {
+    results.push(warn("proxy", "Client addresses", "server.trustProxy is false, so every client behind the tunnel shares one address for rate limiting and lockout", "Remove server.trustProxy (the default \"auto\" trusts a local tunnel), or set it to true."));
   }
   const cf = spawnSync("which", ["cloudflared"], { encoding: "utf8" }).status === 0;
   results.push(cf ? ok("cloudflared", "cloudflared", "installed") : info("cloudflared", "cloudflared", "not installed (only needed for public exposure)"));

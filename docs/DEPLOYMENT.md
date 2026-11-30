@@ -26,9 +26,11 @@ penny-cua service restart
 penny-cua service uninstall
 ```
 
-On Linux this is a systemd user unit (`~/.config/systemd/user/penny-cua.service`) with `Restart=on-failure`; `install` also runs `loginctl enable-linger` so it starts at boot and survives logout, and tells you the `sudo` command if that is refused. On macOS it is a launchd agent (`~/Library/LaunchAgents/ai.penny-cua.plist`) that starts at login, so turn on automatic login for unattended reboots. The unit records the `PATH` it was installed with, because service managers start with one that lacks npm and nvm directories, and runs `serve --headless`; `service install --headed` lets tasks use a desktop session when one exists.
+On Linux this is a systemd user unit (`~/.config/systemd/user/penny-cua.service`) with `Restart=on-failure`; `install` (re)starts it so a changed unit or config takes effect, and runs `loginctl enable-linger` so it starts at boot and survives logout, and tells you the `sudo` command if that is refused. On macOS it is a launchd agent (`~/Library/LaunchAgents/ai.penny-cua.plist`) that starts at login, so turn on automatic login for unattended reboots. The unit records the `PATH` it was installed with, because service managers start with one that lacks npm and nvm directories, and runs `serve --headless`; `service install --headed` lets tasks use a desktop session when one exists.
 
-On shutdown (stop, restart, update, reboot) running tasks are saved and the next start resumes them from their saved agent session, up to three times per task. A passphrase-protected vault cannot be unlocked by a service that cannot prompt: put `PENNY_CUA_VAULT_PASSPHRASE=...` in `~/.penny-cua/service.env` (mode 600), or use a key-file vault (`penny-cua vault passwd --method keyfile`).
+On shutdown (stop, restart, update, reboot) running tasks are saved and the next start resumes them from their saved agent session, up to three times per task. A passphrase-protected vault cannot be unlocked by a service that cannot prompt: put `PENNY_CUA_VAULT_PASSPHRASE=...` in `service.env` in the state directory (`~/.penny-cua/service.env`, mode 600; `serve` reads it on Linux and macOS alike, and variables already set win), or use a key-file vault (`penny-cua vault passwd --method keyfile`).
+
+Only one process runs tasks from a state directory. While the service runs, `penny-cua run` hands its task to it and follows it; a second `serve` refuses to start instead of taking over the service's tasks.
 
 For a multi-user server, `deploy/systemd/penny-cua-headless.service` is a hardened system unit that runs as a dedicated user.
 
@@ -43,7 +45,7 @@ cloudflared tunnel --config deploy/cloudflared/config.yml run penny-cua    # or 
 penny-cua token create my-agent --scopes tasks
 ```
 
-Set `server.publicUrl`, `server.trustProxy: true` and `server.allowedHosts` (see [SERVER.md](SERVER.md)). A complete Pi config is in [examples/config.pi.json](../examples/config.pi.json).
+Set `server.publicUrl` (`penny-cua setup` asks for it when it creates a token); client addresses come from the tunnel's headers automatically (see [SERVER.md](SERVER.md)). A complete Pi config is in [examples/config.pi.json](../examples/config.pi.json).
 
 ## Notifications
 

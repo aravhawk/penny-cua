@@ -21,10 +21,11 @@ import { errorMessage, PennyError } from "../../util/errors.js";
 import { buildAgentEnv } from "./env.js";
 import { decidePermission, type PermissionContext, type PermissionDecision } from "./permissions.js";
 import type { ResolvedAgent } from "./presets.js";
+import { VERSION } from "../../version.js";
 
 const INIT_TIMEOUT_MS = 90_000;
 const STDERR_TAIL_BYTES = 4096;
-const CLIENT_INFO = { name: "penny-cua", title: "penny-cua", version: "0.1.0" };
+const CLIENT_INFO = { name: "penny-cua", title: "penny-cua", version: VERSION };
 
 export class AgentProcessError extends PennyError {
   constructor(message: string) {

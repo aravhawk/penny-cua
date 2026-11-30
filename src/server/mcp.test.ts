@@ -133,6 +133,24 @@ describe("MCP tools over Streamable HTTP", () => {
     });
   });
 
+  it("hides tasks started from the CLI or a schedule from remote clients", async () => {
+    const local = ts.engine.seed({});
+    await withClient(ts.token("remote", ["tasks"]), async (c) => {
+      for (const name of ["get_task", "cancel_task", "get_artifacts"]) {
+        const res = await c.callTool({ name, arguments: { task_id: local.id } });
+        expect(jsonOf<{ error: { code: string } }>(res).error.code).toBe("not_found");
+      }
+    });
+  });
+
+  it("refuses to continue another client's task session", async () => {
+    const foreign = ts.engine.seed({ clientId: "someone-else" });
+    await withClient(ts.token("resumer", ["tasks"]), async (c) => {
+      const res = await c.callTool({ name: "start_task", arguments: { prompt: "continue", resumeFrom: foreign.id } });
+      expect(jsonOf<{ error: { code: string } }>(res).error.code).toBe("not_found");
+    });
+  });
+
   it("maps unknown tasks to a structured not_found tool error", async () => {
     await withClient(ts.token("missing", ["tasks"]), async (c) => {
       const res = await c.callTool({ name: "get_task", arguments: { task_id: "task_nope" } });

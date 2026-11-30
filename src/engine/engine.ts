@@ -16,7 +16,7 @@ import { ConflictError, errorMessage, InvalidInputError, NotFoundError, PennyErr
 import { newId } from "../util/ids.js";
 import { nowIso } from "../util/time.js";
 import { resolveAgentConfig } from "./acp/presets.js";
-import { startControlServer, type ControlServer } from "./control.js";
+import { EngineBusyError, startControlServer, type ControlServer } from "./control.js";
 import type { EngineDeps } from "./deps.js";
 import { HitlBroker } from "./hitl.js";
 import { SpendLedger } from "./ledger.js";
@@ -107,6 +107,11 @@ class TaskEngine implements PennyEngine {
   }
 
   private async doStart(): Promise<void> {
+    this.control = await startControlServer(this, this.deps.paths.runDir, this.deps.logger).catch((err: unknown) => {
+      if (err instanceof EngineBusyError) throw err;
+      this.deps.logger.warn("control socket unavailable", { error: errorMessage(err) });
+      return undefined;
+    });
     await this.rpc.start();
     for (const task of this.store.loadAll()) this.entries.set(task.id, { task });
     this.recover();
@@ -115,10 +120,6 @@ class TaskEngine implements PennyEngine {
         .start((taskId, questionId, answer) => this.answerQuestion(taskId, questionId, answer).then(() => undefined))
         .catch((err: unknown) => this.deps.logger.warn("notifier failed to start", { notifier: notifier.name, error: errorMessage(err) }));
     }
-    this.control = await startControlServer(this, this.deps.paths.runDir, this.deps.logger).catch((err: unknown) => {
-      this.deps.logger.warn("control socket unavailable", { error: errorMessage(err) });
-      return undefined;
-    });
     this.pump();
   }
 

@@ -1,6 +1,7 @@
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, platform, userInfo } from "node:os";
 import { dirname, join } from "node:path";
+import { parseEnv } from "node:util";
 import { PennyError } from "../util/errors.js";
 import { runExec, type ExecResult } from "../util/exec.js";
 import { selfCommand } from "../util/self.js";
@@ -44,6 +45,24 @@ export interface InstallResult {
   unitFile: string;
   running: boolean;
   notes: string[];
+}
+
+/**
+ * Secrets for the daemon (PENNY_CUA_VAULT_PASSPHRASE, notifier tokens) from <home>/service.env, in KEY=value form.
+ * Read by `serve` itself so it works the same under systemd, launchd or a hand-run process; variables already set win.
+ * Returns the names it set, and a warning when the file is readable by other users.
+ */
+export function loadServiceEnv(home: string, env: NodeJS.ProcessEnv = process.env): { loaded: string[]; warning?: string } {
+  const file = join(home, "service.env");
+  if (!existsSync(file)) return { loaded: [] };
+  const loaded: string[] = [];
+  for (const [key, value] of Object.entries(parseEnv(readFileSync(file, "utf8")))) {
+    if (env[key] !== undefined) continue;
+    env[key] = value;
+    loaded.push(key);
+  }
+  const open = process.platform !== "win32" && (statSync(file).mode & 0o077) !== 0;
+  return { loaded, ...(open ? { warning: `${file} is readable by other users; run chmod 600 ${file}` } : {}) };
 }
 
 /** systemctl --user needs the user's bus, which SSH sessions often lack. */
@@ -128,8 +147,10 @@ export async function installService(ctx: ServiceContext, opts: { headed?: boole
   } else {
     const reload = await ctx.exec("systemctl", ["--user", "daemon-reload"]);
     if (reload.code !== 0) fail("systemctl --user failed", reload, "Log in through a normal session (or run 'loginctl enable-linger' as root for this user) so the user systemd instance is running.");
-    const enable = await ctx.exec("systemctl", ["--user", "enable", "--now", SERVICE_NAME]);
+    const enable = await ctx.exec("systemctl", ["--user", "enable", SERVICE_NAME]);
     if (enable.code !== 0) fail("could not enable the service", enable);
+    const start = await ctx.exec("systemctl", ["--user", "restart", SERVICE_NAME]);
+    if (start.code !== 0) fail("could not start the service", start, "penny-cua service logs");
     if (!(await lingerEnabled(ctx))) {
       const linger = await ctx.exec("loginctl", ["enable-linger", ctx.user]);
       notes.push(linger.code === 0 ? "Enabled lingering: the service starts at boot and keeps running after you log out." : `The service stops when you log out and does not start at boot until you run: sudo loginctl enable-linger ${ctx.user}`);
