@@ -99,7 +99,7 @@ what is and is not protected is in [docs/THREAT-MODEL.md](docs/THREAT-MODEL.md).
 
 ## Status
 
-penny-cua is new. Tested: the engine against a scripted mock ACP agent and real Chromium, the vault, redaction, the server and its auth, the CLI, and the Command Code ACP handshake.
+Tested: the engine against a scripted mock ACP agent and real Chromium, the vault, redaction, the server and its auth, the CLI, and the Command Code ACP handshake.
 Not yet exercised against the real thing: a logged-in agent running a full task, OS keychains, the captcha solver APIs, Telegram and Discord, `opencode acp`, and a Pi with Wayland.
 Screenshots can't be redacted. You are responsible for following the terms of the sites you automate.
 
