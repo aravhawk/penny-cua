@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.1
+
+A task whose agent ends its turn without calling `finish_task` no longer succeeds. The runner reminds the agent in the same session, up to twice (the first reminder no longer says "do not browse any further"), and then fails the task with `agent stopped without finishing`, keeping the last agent message in the summary. The browser `eval` tool accepts a plain expression or statements that `return` (and `await`); scripts with a top-level `return` used to fail with `Illegal return statement`, and the tool description and browser prompt now say so.
+
+Token reporting: `usage.inputTokens` is now input read fresh and `usage.cachedTokens` the prompt-cache reads, so `inputTokens + cachedTokens + outputTokens` is `totalTokens`; before, `inputTokens` included the cached part. `run` prints the split, the MCP task view adds `input_tokens`, `cached_tokens` and `output_tokens`, and the task log shows each agent prompt's tokens. `browser.maxOutputChars` defaults to 6000 (was 12000), which halves a large page's snapshot (Hacker News: about 3k to 1.5k tokens). A task reports its total because every model call re-reads the whole context from the cache; Command Code's own system prompt and tools are part of that and are not visible to penny-cua.
+
 ## 1.0.0 (unreleased)
 
 First release: ACP client and task engine, MCP server with token auth, encrypted vault and identity tools, Chromium through agent-browser, optional agent-desktop, CLI, background service, self-update, setup wizard, Cloudflare Tunnel example.

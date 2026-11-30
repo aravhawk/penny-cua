@@ -74,7 +74,10 @@ const STUCK_PROMPT = (reason: string, withShot: boolean): string =>
   `Your last approach is stuck (${reason}). ${withShot ? "The attached screenshot shows the page now; label N marks element @eN. " : ""}Continue the same task from the current page: take one fresh snapshot, try a different element or a direct URL, and do not repeat the failing action.`;
 const HAND_BACK_PROMPT = "Continue the task from the current page. Take one fresh snapshot first.";
 
-const NUDGE = "You stopped without calling finish_task. Call finish_task now with outcome, summary and data (if the task asked for data). Do not browse any further.";
+const NUDGES = [
+  "You ended your turn without calling finish_task, so the task is not finished. If you still need information, make your next tool call now; if you have everything, call finish_task with outcome, summary and data (if the task asked for data). Do not answer with text alone.",
+  "Final reminder: end this turn with a tool call. Call finish_task now: outcome success with the result, or outcome failure with what stopped you.",
+];
 
 /** What agents print when their plan's usage or rate limit stops them (Claude Code, Command Code, Codex, Gemini CLI). */
 const USAGE_LIMIT = /\b(?:usage|rate|session|weekly|daily|hourly|5-hour)[ -]limits?\b|\blimit (?:reached|exceeded|hit)\b|\bquota (?:exceeded|reached)\b|\bout of (?:credits|tokens)\b|\binsufficient (?:credits|balance|quota)\b/i;
@@ -341,7 +344,7 @@ export class TaskRun {
   private async turnLoop(conn: AcpConnection, first: string): Promise<void> {
     let prompt = first;
     let images: Buffer[] = [];
-    let nudged = false;
+    let nudges = 0;
     for (;;) {
       const stop = await this.runTurn(conn, prompt, images);
       images = [];
@@ -366,10 +369,14 @@ export class TaskRun {
         prompt = `Message from the user (new instruction, takes priority): ${next}`;
         continue;
       }
-      if (nudged) return;
-      nudged = true;
-      this.host.emit(this.taskId, { type: "log", level: "info", text: "agent ended its turn without finish_task; asking it to finish" });
-      prompt = NUDGE;
+      const nudge = NUDGES[nudges];
+      if (!nudge) {
+        this.ended = { status: "failed", error: `agent stopped without finishing: it ended its turn without calling finish_task, even after ${NUDGES.length} reminders` };
+        return;
+      }
+      nudges += 1;
+      this.host.emit(this.taskId, { type: "log", level: "info", text: `agent ended its turn without finish_task; reminder ${nudges} of ${NUDGES.length}` });
+      prompt = nudge;
     }
   }
 
@@ -485,6 +492,8 @@ export class TaskRun {
       throw settled.error instanceof Error ? settled.error : new AgentProcessError(errorMessage(settled.error));
     }
     this.applyUsage(this.meter.promptResponse(settled.out.response));
+    const spent = this.meter.lastPromptTokens;
+    if (spent) this.host.emit(this.taskId, { type: "log", level: "info", text: `agent prompt used ${(spent.input - Math.min(spent.cached, spent.input)).toLocaleString()} input, ${Math.min(spent.cached, spent.input).toLocaleString()} cached, ${spent.output.toLocaleString()} output tokens` });
     return settled.out.stopReason;
   }
 
@@ -667,11 +676,8 @@ export class TaskRun {
         usage,
       };
     }
-    if (!lastText) {
-      const error = "agent ended its turn without a result";
-      return { status: "failed", error, result: { outcome: "failure", summary: error, artifactIds, error }, usage };
-    }
-    return { status: "succeeded", result: { outcome: "success", summary: lastText, artifactIds }, usage };
+    const error = "agent stopped without finishing: it never called finish_task";
+    return { status: "failed", error, result: { outcome: "failure", summary: lastText ? `${error}. Last agent message: ${lastText}` : error, artifactIds, error }, usage };
   }
 
   private async writeFinalArtifacts(outcome: RunOutcome): Promise<void> {

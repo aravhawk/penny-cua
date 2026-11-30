@@ -67,9 +67,12 @@ export interface TaskSpec {
 }
 
 export interface Usage {
+  /** Input tokens the model read fresh, not counting `cachedTokens`. */
   inputTokens: number;
   outputTokens: number;
+  /** Input tokens served from the provider's prompt cache (every model call re-reads the whole context). */
   cachedTokens: number;
+  /** inputTokens + cachedTokens + outputTokens. */
   totalTokens: number;
   /** Best-known cost. `costSource` says whether the agent reported it or we estimated it. */
   costUsd: number;
