@@ -1,12 +1,16 @@
 #!/usr/bin/env node
 // A stand-in for link-cli (@stripe/link-cli). Behaviour comes from the JSON file named by FAKE_LINK_STATE;
 // every call is appended to state.calls so tests can assert on argv and environment.
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 
 const stateFile = process.env.FAKE_LINK_STATE;
 const state = JSON.parse(readFileSync(stateFile, "utf8"));
 const args = process.argv.slice(2);
-const save = () => writeFileSync(stateFile, JSON.stringify(state));
+const save = () => {
+  const tmp = `${stateFile}.${process.pid}`;
+  writeFileSync(tmp, JSON.stringify(state));
+  renameSync(tmp, stateFile);
+};
 const out = (value, code = 0) => {
   save();
   process.stdout.write(JSON.stringify(value));
