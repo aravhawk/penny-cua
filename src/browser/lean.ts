@@ -30,7 +30,7 @@ const LEAN: Record<string, LeanTool> = {
   agent_browser_scroll: { description: "Scroll the page or an element.", params: ["direction", "amount", "selector"] },
   agent_browser_read: { description: "Fetch a page as clean text without driving the browser; best for articles and docs. Omit url for the current tab.", params: ["url", "outline"] },
   agent_browser_get_text: { description: "Visible text of one element.", params: ["selector"], notes: { selector: REF } },
-  agent_browser_eval: { description: "Run JavaScript in the page and return the result.", params: ["script"] },
+  agent_browser_eval: { description: "Run JavaScript in the page and return the result. The script is an expression (document.title) or statements ending in return; await works.", params: ["script"] },
   agent_browser_wait_for_text: { description: "Wait until text appears on the page.", params: ["text"] },
   agent_browser_wait_for_load: { description: "Wait for a load state.", params: ["state"] },
   agent_browser_back: { description: "Go back one page.", params: [] },

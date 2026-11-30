@@ -55,13 +55,33 @@ describe("engine happy path", () => {
     expect(events).toEqual(expect.arrayContaining(["status", "message", "tool_call", "artifact"]));
   });
 
-  it("falls back to the last agent message when the agent never calls finish_task", async () => {
-    const h = harness({ script: { turns: [[{ say: "Partial answer." }], [{ say: "The heading is Example." }]] } });
+  it("fails, never succeeds, when the agent ends every turn without calling finish_task", async () => {
+    const h = harness({ script: { turns: [[{ say: "I still need the titles, so I will run one more eval and then call finish_task." }], [{ say: "Working on it." }], [{ say: "Still thinking." }]] } });
+    const task = await h.run();
+    expect(task.status).toBe("failed");
+    expect(task.result?.outcome).toBe("failure");
+    expect(task.error).toMatch(/agent stopped without finishing/);
+    expect(task.result?.summary).toContain("Still thinking.");
+    const prompts = h.mockLog().filter((e) => e.type === "prompt");
+    expect(prompts).toHaveLength(3);
+    expect(String(prompts[1]?.["text"])).toContain("finish_task");
+    expect(String(prompts[2]?.["text"])).toContain("Final reminder");
+  });
+
+  it("lets the agent keep working after a reminder and finish in the same session", async () => {
+    const h = harness({
+      script: {
+        turns: [
+          [{ say: "I still need the titles." }],
+          [{ call: "penny.finish_task", args: { outcome: "success", summary: "Got them", data: ["a", "b", "c"] } }],
+        ],
+      },
+    });
     const task = await h.run();
     expect(task.status).toBe("succeeded");
-    expect(task.result?.summary).toBe("The heading is Example.");
+    expect(task.result).toMatchObject({ outcome: "success", summary: "Got them", data: ["a", "b", "c"] });
     expect(h.mockLog().filter((e) => e.type === "prompt")).toHaveLength(2);
-    expect(String(h.mockLog().filter((e) => e.type === "prompt")[1]?.["text"])).toContain("finish_task");
+    expect(h.mockLog().filter((e) => e.type === "session/new")).toHaveLength(1);
   });
 
   it("fails with a clear message, without nudging, when the agent stops at its plan's usage limit", async () => {
@@ -156,7 +176,7 @@ describe("engine accounting", () => {
       script: { turns: [[{ responseUsage: { inputTokens: 100, outputTokens: 50, cachedReadTokens: 20 }, meta: true }]] },
     });
     const task = await h.run();
-    expect(task.usage).toMatchObject({ inputTokens: 100, outputTokens: 50, cachedTokens: 20 });
+    expect(task.usage).toMatchObject({ inputTokens: 80, outputTokens: 50, cachedTokens: 20, totalTokens: 150 });
     expect(task.usage.costSource).toBe("unknown");
   });
 });

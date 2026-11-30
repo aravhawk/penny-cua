@@ -42,6 +42,7 @@ function readTokens(raw: unknown): TokenCounts | undefined {
  */
 export class UsageMeter {
   private reported: TokenCounts = { input: 0, output: 0, cached: 0 };
+  private lastPrompt: TokenCounts | undefined;
   private hasReportedTokens = false;
   private contextInput = 0;
   private outputChars = 0;
@@ -116,6 +117,7 @@ export class UsageMeter {
     const meta = isRecord(response["_meta"]) ? response["_meta"] : {};
     const tokens = readTokens(meta["usage"]) ?? readTokens(response["usage"]);
     if (tokens) {
+      this.lastPrompt = tokens;
       this.hasReportedTokens = true;
       this.reported = {
         input: this.reported.input + tokens.input,
@@ -124,6 +126,11 @@ export class UsageMeter {
       };
     }
     return this.advance();
+  }
+
+  /** Tokens the agent reported for the latest prompt (input includes cached), if it reported any. */
+  get lastPromptTokens(): TokenCounts | undefined {
+    return this.lastPrompt;
   }
 
   /** Cumulative cost the agent reported for its session, for resume baselines. */
@@ -139,11 +146,12 @@ export class UsageMeter {
   get usage(): Usage {
     const tokens = this.tokens();
     const { costUsd, costSource } = this.cost(tokens);
+    const cached = Math.min(tokens.cached, tokens.input);
     return {
       ...EMPTY_USAGE,
-      inputTokens: tokens.input,
+      inputTokens: tokens.input - cached,
       outputTokens: tokens.output,
-      cachedTokens: tokens.cached,
+      cachedTokens: cached,
       totalTokens: tokens.input + tokens.output,
       costUsd,
       costSource,

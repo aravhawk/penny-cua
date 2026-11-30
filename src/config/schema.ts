@@ -90,7 +90,7 @@ const browserConfig = z.object({
   /** "lean": the 17 tools tasks use, with terse descriptions (about an eighth of the token cost of "full"). */
   tools: z.enum(["lean", "full"]).default("lean"),
   /** Longest text result a browser tool hands the agent, in characters (0 = no cap). */
-  maxOutputChars: z.number().int().min(0).default(12_000),
+  maxOutputChars: z.number().int().min(0).default(6_000),
   proxy: z.string().optional(),
 });
 

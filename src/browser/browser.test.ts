@@ -142,6 +142,11 @@ describe.skipIf(!hasBrowser)("real browser (agent-browser + Chromium)", () => {
       const joined = JSON.stringify(leak);
       expect(joined).not.toContain("s3cret-xyz");
       expect(joined).toContain("[REDACTED]");
+      const text = async (script: string): Promise<string> => ((await client.callTool({ name: "agent_browser_eval", arguments: { script } })) as { content: Array<{ text: string }> }).content[0]!.text;
+      expect(await text("document.title")).toContain("Login");
+      expect(await text("const t = document.title;\nreturn t")).toContain("Login");
+      expect(await text("const t = await Promise.resolve(document.title); return [t]")).toContain("Login");
+      expect(await text("return document.querySelector('input[type=password]').value")).not.toContain("s3cret-xyz");
       const shot = await env.driver.screenshot();
       expect(shot.subarray(1, 4).toString()).toBe("PNG");
     } finally {

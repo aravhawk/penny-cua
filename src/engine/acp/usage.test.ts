@@ -29,7 +29,7 @@ describe("UsageMeter", () => {
   it("prices reported tokens, discounting cached input", () => {
     const m = new UsageMeter(pricing);
     m.promptResponse({ stopReason: "end_turn", usage: { inputTokens: 1_000_000, outputTokens: 250_000, cachedReadTokens: 500_000 } });
-    expect(m.usage).toMatchObject({ inputTokens: 1_000_000, outputTokens: 250_000, cachedTokens: 500_000, costSource: "estimated" });
+    expect(m.usage).toMatchObject({ inputTokens: 500_000, outputTokens: 250_000, cachedTokens: 500_000, totalTokens: 1_250_000, costSource: "estimated" });
     expect(m.usage.costUsd).toBeCloseTo(0.5 + 0.05 + 1);
   });
 

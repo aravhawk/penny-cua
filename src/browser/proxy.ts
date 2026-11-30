@@ -182,7 +182,10 @@ export async function runBrowserProxy(opts: ProxyOptions): Promise<void> {
       const refusal = await watch?.beforeClick(args["selector"], memory.last);
       if (refusal) return withHint({ isError: true, content: [] }, refusal);
     }
-    const result = await upstreamCall(name, args);
+    let result = await upstreamCall(name, args);
+    if (name === "agent_browser_eval" && typeof args["script"] === "string" && result.isError && /illegal return|await is only valid/i.test(textOf(result))) {
+      result = await upstreamCall(name, { ...args, script: `(async () => {\n${args["script"]}\n})()` });
+    }
     const redacted = await redactResult(result, opts.redact);
     const isPageSnapshot = name === "agent_browser_snapshot" && !redacted.isError && !args["delta"] && !args["selector"] && args["interactive"] !== false;
     let shaped = redacted;
