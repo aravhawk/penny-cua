@@ -7,6 +7,7 @@ import { UpdateError, type Installer, type PreparedUpdate, type Run, type Update
 const BUILD_DIRS = ["dist", "node_modules"];
 const FETCH_MS = 60_000;
 const BUILD_MS = 15 * 60_000;
+const PNPM_MISSING = 'pnpm is required to update a from-source install, and it was not found. Run "corepack enable" (it ships with Node), or "npm i -g pnpm", then update again.';
 
 interface GitOptions {
   root: string;
@@ -66,6 +67,7 @@ export function gitInstaller({ root, current, run, settings }: GitOptions): Inst
     },
 
     async prepare(target): Promise<PreparedUpdate> {
+      if ((await run("pnpm", ["--version"], { cwd: root })).code !== 0) throw new UpdateError(PNPM_MISSING);
       if ((await git(["status", "--porcelain", "--untracked-files=no"])) !== "") throw new UpdateError("the checkout has local changes; commit or stash them first");
       if ((await run("git", ["merge-base", "--is-ancestor", "HEAD", target.ref], { cwd: root })).code !== 0) throw new UpdateError(`${target.ref} is not a fast-forward of this checkout`);
       await verifyTag(target.ref);
@@ -79,7 +81,7 @@ export function gitInstaller({ root, current, run, settings }: GitOptions): Inst
         rmSync(stage, { recursive: true, force: true });
       };
       try {
-        for (const [command, args] of [["npm", ["ci", "--no-audit", "--no-fund"]], ["npm", ["run", "build"]]] as const) {
+        for (const [command, args] of [["pnpm", ["install", "--frozen-lockfile"]], ["pnpm", ["run", "build"]]] as const) {
           const res = await run(command, [...args], { cwd: stage, timeoutMs: BUILD_MS });
           if (res.code !== 0) throw new UpdateError(`${command} ${args[0]} failed in the staged copy: ${(res.stderr || res.stdout).trim().split("\n").slice(-3).join(" ")}`);
         }

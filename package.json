@@ -24,6 +24,7 @@
     "url": "https://github.com/aravhawk/penny-cua/issues"
   },
   "type": "module",
+  "packageManager": "pnpm@11.29.0",
   "engines": {
     "node": ">=22"
   },
@@ -59,8 +60,10 @@
     "lint": "eslint .",
     "test": "vitest run",
     "test:watch": "vitest",
-    "check": "npm run lint && npm run typecheck && npm run test",
-    "prepack": "npm run build"
+    "check": "pnpm typecheck && pnpm lint && pnpm test && pnpm build",
+    "release:patch": "pnpm version patch && git push --follow-tags && gh release create \"$(git describe --tags --abbrev=0)\" --generate-notes",
+    "release:minor": "pnpm version minor && git push --follow-tags && gh release create \"$(git describe --tags --abbrev=0)\" --generate-notes",
+    "release:major": "pnpm version major && git push --follow-tags && gh release create \"$(git describe --tags --abbrev=0)\" --generate-notes"
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "^2.12.0",

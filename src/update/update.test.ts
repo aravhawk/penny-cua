@@ -42,12 +42,12 @@ function release(version: string, opts: { tag?: boolean; badBuild?: boolean } = 
   writeFileSync(join(dir, "next-build.json"), JSON.stringify({ version, badBuild: Boolean(opts.badBuild) }));
 }
 
-/** Stands in for `npm ci` and `npm run build`: writes the fake build output a real build would. */
+/** Stands in for `pnpm install` and `pnpm run build`: writes the fake build output a real build would. */
 const fakeRun: Run = async (command, args, opts) => {
-  if (command !== "npm") return runExec(command, args, opts);
+  if (command !== "pnpm") return runExec(command, args, opts);
   const cwd = opts?.cwd ?? "";
-  if (args[0] === "ci") mkdirSync(join(cwd, "node_modules"), { recursive: true });
-  if (args[0] === "ci") writeFileSync(join(cwd, "node_modules", "dep.txt"), readFileSync(join(cwd, "marker.txt"), "utf8"));
+  if (args[0] === "install") mkdirSync(join(cwd, "node_modules"), { recursive: true });
+  if (args[0] === "install") writeFileSync(join(cwd, "node_modules", "dep.txt"), readFileSync(join(cwd, "marker.txt"), "utf8"));
   if (args[0] === "run") {
     const { badBuild } = JSON.parse(readFileSync(join(dir, "next-build.json"), "utf8")) as { badBuild: boolean };
     mkdirSync(join(cwd, "dist", "cli"), { recursive: true });
@@ -102,6 +102,23 @@ describe("git installs", () => {
     expect(readFileSync(join(root, "node_modules", "dep.txt"), "utf8")).toBe("1.0.0");
     expect(existsSync(join(root, "marker.txt"))).toBe(true);
     expect(readFileSync(join(root, "marker.txt"), "utf8")).toBe("1.0.0");
+  });
+
+  it("builds with pnpm, and says how to get it when it is missing, before touching anything", async () => {
+    release("1.1.0");
+    const calls: string[] = [];
+    const noPnpm: Run = async (command, args, opts) => (calls.push([command, ...args].join(" ")), command === "pnpm" ? { code: null, stdout: "", stderr: "spawn pnpm ENOENT" } : fakeRun(command, args, opts));
+    const outcome = await runUpdate(installer({}, noPnpm), paths, { idle });
+    expect(outcome.status).toBe("failed");
+    expect(outcome.message).toMatch(/pnpm is required.*corepack enable/);
+    expect(calls.filter((c) => c.startsWith("pnpm"))).toEqual(["pnpm --version"]);
+    expect(existsSync(join(root, ".update", "stage"))).toBe(false);
+    expect(git(root, "describe", "--tags", "--always")).not.toBe("v1.1.0");
+
+    calls.length = 0;
+    const spy: Run = async (command, args, opts) => (calls.push([command, ...args].join(" ")), fakeRun(command, args, opts));
+    await runUpdate(installer({}, spy), paths, { idle });
+    expect(calls.filter((c) => c.startsWith("pnpm") || c.startsWith("npm "))).toEqual(["pnpm --version", "pnpm install --frozen-lockfile", "pnpm run build"]);
   });
 
   it("stays put when already current", async () => {
