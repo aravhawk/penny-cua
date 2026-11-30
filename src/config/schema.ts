@@ -101,7 +101,7 @@ const desktopConfig = z.object({
 
 const serverConfig = z.object({
   host: z.string().default("127.0.0.1"),
-  port: z.number().int().min(1).max(65535).default(8787),
+  port: z.number().int().min(1).max(65535).default(8788),
   /** Public origin when behind a tunnel (OAuth metadata, the Host allow-list, client snippets). Any path is dropped. */
   publicUrl: webUrl({ originOnly: true }).optional(),
   /** Take the client IP from CF-Connecting-IP / X-Forwarded-For for rate limiting and lockout. "auto": only from a loopback peer (a local tunnel). */

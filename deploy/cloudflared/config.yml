@@ -15,7 +15,7 @@ credentials-file: /home/pi/.cloudflared/REPLACE-WITH-TUNNEL-ID.json
 
 ingress:
   - hostname: penny.example.com
-    service: http://127.0.0.1:8787
+    service: http://127.0.0.1:8788
     originRequest:
       connectTimeout: 10s
       noTLSVerify: false

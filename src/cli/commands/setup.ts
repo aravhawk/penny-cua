@@ -1,24 +1,31 @@
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
+import { Writable } from "node:stream";
 import type { Command } from "commander";
 import { ensureDirs, formatIssue, loadConfigLenient, saveConfigText, saveConfigValue, setConfigAside, type ConfigIssue, type LoadedConfig } from "../../config/load.js";
 import { parseWebUrl } from "../../config/url.js";
 import { checkAgent, checkBrowser, checkRuntime, probeAgent, type CheckResult } from "../../doctor/checks.js";
 import { AGENT_PRESETS, resolveAgentConfig } from "../../engine/acp/presets.js";
 import { buildAgentEnv } from "../../engine/acp/env.js";
+import { readHttpState } from "../../service/http-state.js";
 import { installService, type InstallResult } from "../../service/manager.js";
 import { TokenStore, parseScopes } from "../../server/auth/tokens.js";
 import { errorMessage } from "../../util/errors.js";
+import { isPortFree, nextFreePort, portHolder } from "../../util/port.js";
+import { detectKeychain } from "../../vault/keychain.js";
 import { selfCommand } from "../../util/self.js";
 import { openVaultForCli } from "../../vault/index.js";
 import { serverBaseUrl } from "./token.js";
 import { serviceContext } from "./service.js";
+import { storeVaultPassphrase, vaultToKeyfile } from "./setup-vault.js";
 
 export interface Prompter {
   confirm(question: string, fallback: boolean): Promise<boolean>;
   choose(question: string, options: string[], fallback: string): Promise<string>;
   text(question: string, fallback: string): Promise<string>;
+  /** Ask for a secret without echoing it; an empty answer means "not now". */
+  secret(question: string): Promise<string>;
 }
 
 /** Everything the wizard touches, so it can be run against fakes. */
@@ -43,6 +50,14 @@ export interface SetupSteps {
   /** Where the service reads PENNY_CUA_VAULT_PASSPHRASE and other secrets from. */
   serviceEnvFile: string;
   serviceSupported: boolean;
+  /** Whether the background service would find the server port taken: the port, who holds it when known, and the next free one. Undefined when it is free or already ours. */
+  checkPort(): Promise<{ port: number; holder?: string; next?: number } | undefined>;
+  /** Whether a vault key kept in the OS keychain would be reachable from the background service. */
+  keychainReachable: boolean;
+  /** Check the passphrase opens the vault, then store it in service.env (mode 600). Returns what went wrong, or undefined. */
+  storeVaultPassphrase(passphrase: string): Promise<string | undefined>;
+  /** Re-protect the vault with a key file (given the passphrase when it has one). Returns what went wrong, or undefined. */
+  vaultToKeyfile(passphrase: string | undefined): Promise<string | undefined>;
   installService(): Promise<InstallResult>;
   createToken(name: string): Promise<{ token: string; url: string }>;
   agentNames: string[];
@@ -53,6 +68,8 @@ export interface SetupResult {
   agent?: string;
   vault: "kept" | "created" | "skipped" | "failed";
   service: "installed" | "skipped" | "unsupported" | "failed";
+  /** How the background service opens the vault; "locked" means it cannot. */
+  vaultUnlock?: "service.env" | "keyfile" | "keychain" | "locked";
   token: boolean;
   /** Stopped before finishing, with what to do. */
   blocked?: string;
@@ -97,6 +114,45 @@ async function repairConfig(steps: SetupSteps): Promise<string | undefined> {
   return undefined;
 }
 
+/** The server listens on server.port; when something else holds it, say what and offer the next free port. */
+async function choosePort(steps: SetupSteps): Promise<void> {
+  const busy = await steps.checkPort();
+  if (!busy) return;
+  const { say, prompt } = steps;
+  say(`  ✘ Port ${busy.port} is already in use${busy.holder ? ` by ${busy.holder}` : ""}.`);
+  if (busy.next === undefined) return say("    Free it or set server.port in the config; until then the HTTP/MCP server cannot start (penny-cua run still works).");
+  if (!(await prompt.confirm(`Use port ${busy.next} instead?`, true))) return say(`    Keeping ${busy.port}. Until it is free the HTTP/MCP server cannot start (penny-cua run still works).`);
+  const problems = steps.setConfigValue(["server", "port"], String(busy.next));
+  say(problems.length === 0 ? `  ✔ Using port ${busy.next}` : showIssues(problems));
+}
+
+/** A background service cannot type a passphrase or (usually) reach the OS keychain: make sure it can open the vault, or say plainly that it cannot. */
+async function prepareVault(steps: SetupSteps, protection: string | undefined): Promise<NonNullable<SetupResult["vaultUnlock"]>> {
+  if (protection === "keyfile" || protection === undefined) return "keyfile";
+  if (protection === "keychain" && steps.keychainReachable) return "keychain";
+  const { say, prompt } = steps;
+  const locked = (): "locked" => {
+    say(`  ! The vault stays locked for the service: tasks will warn "Vault is locked" and cannot use stored logins. Fix it later: put PENNY_CUA_VAULT_PASSPHRASE=... in ${steps.serviceEnvFile} (mode 600), or run penny-cua vault passwd --method keyfile, then penny-cua service restart.`);
+    return "locked";
+  };
+  const passphrase = protection === "passphrase";
+  say(`  The vault is protected by ${passphrase ? "a passphrase" : "the OS keychain"}, which the background service ${passphrase ? "cannot type" : "cannot reach"}.`);
+  const options = passphrase ? ["service.env", "keyfile", "leave"] : ["keyfile", "leave"];
+  const choice = await prompt.choose("How should the service open the vault?", options, passphrase ? "service.env" : "leave");
+  if (choice === "leave") return locked();
+  for (let attempt = 0; attempt < MAX_TRIES; attempt++) {
+    const answer = passphrase ? await prompt.secret("Vault passphrase (Enter to skip)") : "";
+    if (passphrase && !answer) return locked();
+    const problem = choice === "service.env" ? await steps.storeVaultPassphrase(answer) : await steps.vaultToKeyfile(passphrase ? answer : undefined);
+    if (!problem) {
+      say(choice === "service.env" ? `  ✔ Passphrase saved to ${steps.serviceEnvFile} (mode 600); the service reads it at start` : "  ✔ The vault now opens with a key file.\n  ! That key file sits next to the vault: anyone who can read your home directory can open it.");
+      return choice === "service.env" ? "service.env" : "keyfile";
+    }
+    say(`  ✘ ${problem}`);
+  }
+  return locked();
+}
+
 /** Ask for the public address until it is valid, then save it. Blank keeps the current one. */
 async function askPublicUrl(steps: SetupSteps): Promise<void> {
   const { say, prompt } = steps;
@@ -126,7 +182,7 @@ async function createClientToken(steps: SetupSteps): Promise<boolean> {
     }
     try {
       const { token, url } = await steps.createToken(name);
-      say(`  ✔ Token for ${name} (shown once): ${token}\n    MCP endpoint: ${url}/mcp\n    Remote access through a Cloudflare Tunnel: docs/DEPLOYMENT.md`);
+      say(`  ✔ Token for ${name} (shown once): ${token}\n    Treat it like a password: paste it only into that client's settings, never into a chat, issue or log.\n    MCP endpoint: ${url}/mcp\n    Remote access through a Cloudflare Tunnel: docs/DEPLOYMENT.md`);
       return true;
     } catch (err) {
       say(`  ✘ ${errorMessage(err)}`);
@@ -173,17 +229,26 @@ export async function runSetup(steps: SetupSteps): Promise<SetupResult> {
   say(`  ✔ ${agent} starts and is logged in`);
 
   say("3/5 Vault");
-  const vault = await steps.vault();
+  let vault = await steps.vault();
   if (vault.initialized) {
     result.vault = "kept";
     say(`  ✔ A vault already exists (protection: ${vault.protection ?? "unknown"})`);
   } else if (await prompt.confirm("Create an encrypted vault for logins, 2FA seeds and cards?", true)) {
     result.vault = (await steps.createVault()) ? "created" : "failed";
     say(result.vault === "created" ? "  ✔ Vault created" : "  ✘ Vault creation failed; run penny-cua vault init later");
+    if (result.vault === "created") vault = await steps.vault();
   } else say("  Skipped. Run penny-cua vault init when you want one.");
+
+  let portChecked = false;
+  const checkPortOnce = async (): Promise<void> => {
+    if (portChecked) return;
+    portChecked = true;
+    await choosePort(steps);
+  };
 
   say("4/5 Other agents");
   if (await prompt.confirm("Create a token so another agent (Claude Code, Cursor, ...) can hand tasks to penny-cua?", false)) {
+    await checkPortOnce();
     await askPublicUrl(steps);
     result.token = await createClientToken(steps);
     if (!result.token) say("  No token created. penny-cua token create <name> makes one later.");
@@ -195,14 +260,13 @@ export async function runSetup(steps: SetupSteps): Promise<SetupResult> {
     say("  Not supported on this system; run penny-cua serve under your own process manager.");
   } else if (await prompt.confirm("Install the service so penny-cua runs headless in the background and starts at boot?", true)) {
     try {
+      await checkPortOnce();
+      if (vault.initialized) result.vaultUnlock = await prepareVault(steps, vault.protection);
       const installed = await steps.installService();
       result.service = "installed";
       say(`  ✔ Service ${installed.running ? "running" : "installed"} (${installed.unitFile})`);
       for (const note of installed.notes) say(`    ${note}`);
-      const protection = result.vault === "created" ? (await steps.vault()).protection : vault.protection;
-      if (protection && protection !== "keyfile") {
-        say(`    A background service cannot type a vault passphrase. For a passphrase vault put PENNY_CUA_VAULT_PASSPHRASE=... in ${steps.serviceEnvFile} (mode 600), then penny-cua service restart; if the OS keychain is not reachable from the service, run penny-cua vault passwd --method keyfile.`);
-      }
+      if (installed.httpError) say(`  ✘ Its HTTP/MCP server did not start: ${installed.httpError}\n    penny-cua run still works; penny-cua doctor shows what to change.`);
     } catch (err) {
       result.service = "failed";
       say(`  ✘ ${errorMessage(err)}`);
@@ -214,7 +278,14 @@ export async function runSetup(steps: SetupSteps): Promise<SetupResult> {
 }
 
 function readlinePrompter(): Prompter & { close(): void } {
-  const rl = createInterface({ input: process.stdin, output: process.stderr });
+  let muted = false;
+  const output = new Writable({
+    write(chunk: Buffer, _encoding, done) {
+      if (!muted) process.stderr.write(chunk);
+      done();
+    },
+  });
+  const rl = createInterface({ input: process.stdin, output, terminal: Boolean(process.stdin.isTTY && process.stderr.isTTY) });
   const ask = async <T>(question: string, read: (answer: string) => T | undefined, fallback: T, retry: string): Promise<T> => {
     for (let attempt = 0; attempt < MAX_TRIES; attempt++) {
       const answer = (await rl.question(question)).trim();
@@ -233,6 +304,16 @@ function readlinePrompter(): Prompter & { close(): void } {
     async text(question, fallback) {
       return (await rl.question(fallback ? `${question} [${fallback}] ` : `${question}: `)).trim() || fallback;
     },
+    async secret(question) {
+      process.stderr.write(`${question}: `);
+      muted = true;
+      try {
+        return await rl.question("");
+      } finally {
+        muted = false;
+        process.stderr.write("\n");
+      }
+    },
     close: () => rl.close(),
   };
 }
@@ -241,6 +322,7 @@ const acceptDefaults: Prompter = {
   confirm: async (_question, fallback) => fallback,
   choose: async (_question, _options, fallback) => fallback,
   text: async (_question, fallback) => fallback,
+  secret: async () => "",
 };
 
 export function register(program: Command, load: () => LoadedConfig): void {
@@ -265,6 +347,7 @@ export function register(program: Command, load: () => LoadedConfig): void {
       }
       ensureDirs(paths);
       const prompter = o.yes ? undefined : readlinePrompter();
+      const keychainReachable = process.platform === "darwin" && (await detectKeychain()) !== undefined;
       const childEnv = { ...process.env, PENNY_CUA_HOME: paths.home, PENNY_CUA_CONFIG: location };
       try {
         const result = await runSetup({
@@ -291,6 +374,16 @@ export function register(program: Command, load: () => LoadedConfig): void {
             return spawnSync(self.command, self.args, { stdio: "inherit", env: childEnv }).status === 0;
           },
           serviceEnvFile: join(paths.home, "service.env"),
+          keychainReachable,
+          storeVaultPassphrase: (passphrase) => storeVaultPassphrase({ vaultFile: paths.vaultFile, envFile: join(paths.home, "service.env") }, passphrase),
+          vaultToKeyfile: (passphrase) => vaultToKeyfile({ vaultFile: paths.vaultFile }, passphrase),
+          checkPort: async () => {
+            const { host, port } = loadConfigLenient({ file: location, home: paths.home }).config.server;
+            const state = readHttpState(paths.runDir);
+            if ((state?.state === "listening" && state.port === port) || (await isPortFree(host, port))) return undefined;
+            const [holder, next] = await Promise.all([portHolder(port), nextFreePort(host, port)]);
+            return { port, ...(holder ? { holder } : {}), ...(next === undefined ? {} : { next }) };
+          },
           serviceSupported: process.platform === "linux" || process.platform === "darwin",
           installService: () => installService(serviceContext(loadConfigLenient({ file: location, home: paths.home }))),
           createToken: async (name) => {

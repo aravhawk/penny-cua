@@ -35,7 +35,7 @@ Guidance: one token per client, shortest TTL you can live with, `rotate` instead
 
 ## Client configuration
 
-Replace `https://penny.example.com` with your `server.publicUrl` (or `http://127.0.0.1:8787` locally).
+Replace `https://penny.example.com` with your `server.publicUrl` (or `http://127.0.0.1:8788` locally).
 
 **Claude Code**
 
@@ -78,7 +78,7 @@ The authorize page asks for a **pairing code**: `penny-cua token pair [--scopes 
 tunnel: <id>
 ingress:
   - hostname: penny.example.com
-    service: http://127.0.0.1:8787
+    service: http://127.0.0.1:8788
   - service: http_status:404
 ```
 

@@ -101,6 +101,31 @@ describe("builtin tools", () => {
     });
   });
 
+  describe("finish_task data given as a JSON string", () => {
+    it("is stored as the object it encodes, with or without an output schema", async () => {
+      const bare = setup();
+      await bare.get("finish_task").handler({ outcome: "success", summary: "s", data: '{"story": "x", "comments": [1, 2]}' });
+      expect(bare.finished[0]?.data).toEqual({ story: "x", comments: [1, 2] });
+      const list = setup();
+      await list.get("finish_task").handler({ outcome: "success", summary: "s", data: " [1, 2] " });
+      expect(list.finished[0]?.data).toEqual([1, 2]);
+    });
+
+    it("keeps plain text, numbers-as-text and unparseable text as they are", async () => {
+      for (const data of ["hello", "42", "{not json", '"quoted"']) {
+        const t = setup();
+        await t.get("finish_task").handler({ outcome: "success", summary: "s", data });
+        expect(t.finished[0]?.data).toBe(data);
+      }
+    });
+
+    it("keeps JSON-looking text when the schema asks for a string", async () => {
+      const t = setup({ prompt: "p", outputSchema: { type: "string" } });
+      await t.get("finish_task").handler({ outcome: "success", summary: "s", data: '{"a": 1}' });
+      expect(t.finished[0]?.data).toBe('{"a": 1}');
+    });
+  });
+
   it("saves text and JSON artifacts with sensible mime types", async () => {
     const { get, saved, text } = setup();
     expect(text(await get("save_artifact").handler({ name: "table.csv", content: "a,b" }))).toContain("art_1");

@@ -44,7 +44,7 @@ Running tasks are saved on shutdown and resume after a restart. The service upda
 ## Use it from another agent
 
 ```bash
-penny-cua serve                                  # MCP over Streamable HTTP on 127.0.0.1:8787/mcp
+penny-cua serve                                  # MCP over Streamable HTTP on 127.0.0.1:8788/mcp
 penny-cua token create my-agent --scopes tasks   # printed once, stored hashed
 ```
 

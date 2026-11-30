@@ -30,6 +30,10 @@ On Linux this is a systemd user unit (`~/.config/systemd/user/penny-cua.service`
 
 On shutdown (stop, restart, update, reboot) running tasks are saved and the next start resumes them from their saved agent session, up to three times per task. A passphrase-protected vault cannot be unlocked by a service that cannot prompt: put `PENNY_CUA_VAULT_PASSPHRASE=...` in `service.env` in the state directory (`~/.penny-cua/service.env`, mode 600; `serve` reads it on Linux and macOS alike, and variables already set win), or use a key-file vault (`penny-cua vault passwd --method keyfile`).
 
+**Port in use.** The HTTP/MCP server listens on `server.port` (default 8788). If something else holds it (another MCP server on the same machine, say), the service logs the reason and who holds the port, keeps running without its HTTP server so `penny-cua run`, `tasks` and schedules still work, and records the failure: `penny-cua service status` and `penny-cua doctor` report it (`doctor` names the holder and the next free port). `penny-cua setup` checks the port before it installs the service and offers a free one. A foreground `penny-cua serve` exits with the same message instead. Fix it by setting `server.port` and running `penny-cua service restart`.
+
+**Vault.** `penny-cua setup` asks how the service should open a passphrase-protected vault (store the passphrase in `service.env`, or switch to a key file) and a keychain vault the service cannot reach (switch to a key file); `doctor` flags a vault the service cannot open.
+
 Only one process runs tasks from a state directory. While the service runs, `penny-cua run` hands its task to it and follows it; a second `serve` refuses to start instead of taking over the service's tasks.
 
 For a multi-user server, `deploy/systemd/penny-cua-headless.service` is a hardened system unit that runs as a dedicated user.

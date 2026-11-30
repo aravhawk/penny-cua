@@ -3,9 +3,12 @@ import { createApp } from "../../app.js";
 import { createStdioServer } from "../../server/mcp.js";
 import { TokenStore } from "../../server/auth/tokens.js";
 import { createLogger } from "../../util/logger.js";
+import { PennyError } from "../../util/errors.js";
 import { RESTART_EXIT_CODE, recoverFromBadUpdate, startUpdateLoop } from "../../update/auto.js";
 import { serveHttp } from "./serve-http.js";
 import { loadServiceEnv } from "../../service/manager.js";
+import { clearHttpState, writeHttpState } from "../../service/http-state.js";
+import { nextFreePort, portHolder } from "../../util/port.js";
 import type { LoadedConfig } from "../../config/load.js";
 import type { ConfigInput } from "../../config/schema.js";
 
@@ -25,7 +28,7 @@ export function register(program: Command, load: (overrides?: ConfigInput) => Lo
     .option("--headless", "always run Chromium without a window")
     .option("--headed", "open a window when a desktop session exists (falls back to headless)")
     .option("--host <host>", "bind address (default 127.0.0.1)")
-    .option("--port <n>", "port (default 8787)", (v) => {
+    .option("--port <n>", "port (default 8788)", (v) => {
       const port = Number(v);
       if (!Number.isInteger(port) || port < 1 || port > 65535) throw new InvalidArgumentError("must be a port number from 1 to 65535");
       return port;
@@ -73,7 +76,40 @@ export function register(program: Command, load: (overrides?: ConfigInput) => Lo
           void stopDaemon();
         },
       });
-      const handle = await serveHttp({ config, paths, engine: app.engine, vault: app.vault, logger: app.logger, tokens }, { onShutdown: async () => { stopUpdates(); await app.close(); } });
+      const { host, port } = config.server;
+      let handle: Awaited<ReturnType<typeof serveHttp>>;
+      try {
+        handle = await serveHttp({ config, paths, engine: app.engine, vault: app.vault, logger: app.logger, tokens }, { onShutdown: async () => { stopUpdates(); clearHttpState(paths.runDir); await app.close(); } });
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        if (code !== "EADDRINUSE" && code !== "EACCES") throw err;
+        const holder = code === "EADDRINUSE" ? await portHolder(port) : undefined;
+        const next = code === "EADDRINUSE" ? await nextFreePort(host, port) : undefined;
+        const reason = code === "EADDRINUSE" ? `port ${port} on ${host} is already in use${holder ? ` by ${holder}` : ""}` : `not allowed to listen on ${host}:${port}`;
+        const fix = `set server.port${next ? ` (${next} is free)` : ""} in the config, or stop what holds the port; penny-cua setup can pick a free one`;
+        app.logger.error(`the MCP/HTTP server did not start: ${reason}. ${fix}`);
+        writeHttpState(paths.runDir, { state: "failed", host, port, error: `${reason}; ${fix}` });
+        if (process.env["PENNY_CUA_SERVICE"] !== "1") {
+          stopUpdates();
+          clearHttpState(paths.runDir);
+          await app.close();
+          throw new PennyError(`the MCP/HTTP server did not start: ${reason}`, "port_unavailable", 500, fix);
+        }
+        process.stderr.write(`penny-cua: running without its HTTP server (${reason}); tasks from the CLI and schedules still work\n`);
+        await new Promise<void>((resolve) => {
+          const stop = async (): Promise<void> => {
+            stopUpdates();
+            clearHttpState(paths.runDir);
+            await app.close();
+            resolve();
+          };
+          stopDaemon = stop;
+          process.once("SIGINT", () => void stop());
+          process.once("SIGTERM", () => void stop());
+        });
+        return;
+      }
+      writeHttpState(paths.runDir, { state: "listening", host, port });
       stopDaemon = handle.stop;
       const url = `${handle.server.url}/mcp`;
       process.stderr.write(`penny-cua listening on ${url}\n`);
