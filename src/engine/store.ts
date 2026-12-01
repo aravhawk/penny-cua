@@ -112,7 +112,11 @@ export class TaskStore {
     const publicTask = callbackSecret ? { ...stored, spec: { ...stored.spec, callbackSecret } } : stored;
     const keep = !isTerminal(task.status) && executionPrompt !== stored.spec.prompt;
     // The sidecar also carries the task.json it precedes, so a crash before the very first task.json is recoverable.
-    if (keep) writeJsonFile(execution, { prompt: executionPrompt, public: stored.spec.prompt, task: publicTask });
+    // The exact registered values the prompt holds go with it, so a restarted daemon (whose redactor starts empty)
+    // can register them before anything the agent says reaches a public field; they cannot be recovered from the
+    // redacted text when two are adjacent or one contains the text between markers.
+    const secrets = keep ? (this.redactor.matches?.(executionPrompt) ?? []) : [];
+    if (keep) writeJsonFile(execution, { prompt: executionPrompt, public: stored.spec.prompt, task: publicTask, secrets });
     writeJsonFile(join(dir, "task.json"), publicTask);
     if (!keep) rmSync(execution, { force: true });
   }
@@ -120,13 +124,16 @@ export class TaskStore {
   /**
    * At engine start, before {@link loadAll}: a task directory with execution.json but no task.json is a save cut
    * short before its first task.json. The task.json it carries is written out so the task runs; a sidecar that
-   * carries none (or a broken one) is removed, so a raw prompt never sits on disk with no task to own it.
+   * carries none (or a broken one) is removed, so a raw prompt never sits on disk with no task to own it. A
+   * sidecar's atomic-write temporary file (`execution.json.<hex>.tmp`, left when a write died before its rename)
+   * is removed everywhere: it holds a raw prompt that nothing reads.
    */
   reconcileOrphans(): void {
     if (!existsSync(this.tasksDir)) return;
     for (const entry of readdirSync(this.tasksDir, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue;
       const dir = join(this.tasksDir, entry.name);
+      for (const file of readdirSync(dir)) if (file.startsWith(`${EXECUTION_FILE}.`) && file.endsWith(".tmp")) rmSync(join(dir, file), { force: true });
       const sidecar = join(dir, EXECUTION_FILE);
       if (existsSync(join(dir, "task.json")) || !existsSync(sidecar)) continue;
       let task: unknown;
@@ -139,6 +146,12 @@ export class TaskStore {
       if (valid && !isTerminal((task as Task).status)) writeJsonFile(join(dir, "task.json"), task);
       else rmSync(sidecar, { force: true });
     }
+  }
+
+  /** The registered values recorded with a task's private prompt (engine start only), to register again before it runs. */
+  executionSecrets(id: string): string[] {
+    const secrets = readJsonFile<{ secrets?: unknown }>(join(this.taskDir(id), EXECUTION_FILE), {}).secrets;
+    return Array.isArray(secrets) ? secrets.filter((s): s is string => typeof s === "string") : [];
   }
 
   /**

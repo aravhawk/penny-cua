@@ -38,6 +38,10 @@ export class SecretRedactor implements Redactor {
     return out;
   }
 
+  matches(text: string): string[] {
+    return this.sorted.filter((v) => text.includes(v));
+  }
+
   redactValue<T>(value: T): T {
     if (typeof value === "string") return this.redact(value) as T;
     if (Array.isArray(value)) return value.map((v) => this.redactValue(v)) as T;

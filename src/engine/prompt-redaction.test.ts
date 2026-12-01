@@ -111,6 +111,45 @@ describe("prompt redaction", () => {
     expect(existsSync(join(dir, "execution.json"))).toBe(false);
   });
 
+  describe("after a cold restart, values that cannot be read back off the redacted prompt", () => {
+    // Synthetic values only, assembled at runtime.
+    const member = ["zz", "member", "77"].join("-");
+    const named = ["Jane", "Doe", "placeholder22"].join(" ");
+
+    const coldRun = async (prompt: string, registered: string[], echo: string): Promise<{ h: Harness; dir: string }> => {
+      const h = createHarness({
+        script: { turns: [[{ say: `Done: ${echo}` }, { call: "penny.finish_task", args: { outcome: "success", summary: `Used ${echo}`, data: { value: echo } } }]] },
+      });
+      harnesses.push(h);
+      const redactor = new SecretRedactor();
+      for (const value of registered) redactor.add(value);
+      new TaskStore(join(h.home, "tasks"), redactor).save({ id: "task_cold", spec: { prompt }, status: "queued", agent: "mock", createdAt: new Date().toISOString(), usage: { ...EMPTY_USAGE } });
+      await h.engine.start();
+      expect((await h.engine.waitTask("task_cold", { timeoutMs: 30_000 })).status).toBe("succeeded");
+      expect(h.mockLog().some((e) => e.type === "prompt" && String(e["text"]).includes(prompt))).toBe(true);
+      return { h, dir: join(h.home, "tasks", "task_cold") };
+    };
+
+    const expectNowhere = async (h: Harness, dir: string, value: string): Promise<void> => {
+      const task = await h.engine.getTask("task_cold");
+      expect(task?.result?.summary).toBe("Used [REDACTED]");
+      expect(JSON.stringify(task)).not.toContain(value);
+      expect(JSON.stringify(await h.engine.listTasks())).not.toContain(value);
+      expect(readFileSync(join(dir, "task.json"), "utf8")).not.toContain(value);
+      expect(readFileSync(join(dir, "events.jsonl"), "utf8")).not.toContain(value);
+    };
+
+    it("keeps one of two adjacent masked values redacted when the agent echoes it alone", async () => {
+      const { h, dir } = await coldRun(`Sign up ${member}${EMAIL} now`, [member, EMAIL], EMAIL);
+      await expectNowhere(h, dir, EMAIL);
+    });
+
+    it("keeps a masked value that contains the text between two markers redacted when the agent echoes it", async () => {
+      const { h, dir } = await coldRun(`Credentials: ${named} ${member} ok`, [named, member], named);
+      await expectNowhere(h, dir, named);
+    });
+  });
+
   it("finds the values a redacted prompt masked", () => {
     const other = ["second", "example.test"].join("@");
     expect(maskedValues(`Use ${EMAIL} and ${other} now`, "Use [REDACTED] and [REDACTED] now")).toEqual([EMAIL, other]);

@@ -211,9 +211,13 @@ export class NavigationGuard {
     return blocked(`${this.refusal(url)} The page's address was withheld.`);
   }
 
-  /** get_title reads the title and the address in one look at the page, so the title is never judged by another page's address. */
+  /**
+   * get_title reads the title and the address in one look at the page, so the title is never judged by another
+   * page's address. The script returns a plain object, which the browser serializes: a page that replaces
+   * JSON.stringify cannot make up the address it reports.
+   */
   private async title(): Promise<CallToolResult> {
-    const seen = parseObservation(await this.call("agent_browser_eval", { script: "JSON.stringify({ url: location.href, title: document.title })" }).catch(() => undefined));
+    const seen = parseObservation(await this.call("agent_browser_eval", { script: "({ url: location.href, title: document.title })" }).catch(() => undefined));
     if (!seen) return blocked("penny-cua withheld the page title: it could not check the page against this task's allowedDomains.");
     if (this.allows(seen.url)) return { content: [{ type: "text", text: seen.title }] };
     await this.enforce();

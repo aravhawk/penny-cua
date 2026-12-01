@@ -107,6 +107,29 @@ describe("task.json and execution.json across a crash in save", () => {
     expect(fresh.recoverExecutionPrompt(loaded[0] as Task)).toBe(task.spec.prompt);
   });
 
+  it("removes the plaintext temporary file an interrupted atomic sidecar write left behind, with or without task.json", () => {
+    const { store, dir } = setup();
+    const root = join(dir, "..");
+    // A write of execution.json died after writing its temporary file and before the rename.
+    const stray = join(dir, "execution.json.0a1b2c3d.tmp");
+    writeFileSync(stray, JSON.stringify({ prompt: `Subscribe ${EMAIL}` }), { mode: 0o600 });
+    const lone = join(root, "task_lone");
+    mkdirSync(lone, { recursive: true });
+    writeFileSync(join(lone, "execution.json.ffff0000.tmp"), JSON.stringify({ prompt: `Subscribe ${EMAIL}` }), { mode: 0o600 });
+    expect(store.get("task_exec")).toBeDefined();
+    new TaskStore(root, new SecretRedactor()).reconcileOrphans();
+    expect(existsSync(stray)).toBe(false);
+    expect(existsSync(join(lone, "execution.json.ffff0000.tmp"))).toBe(false);
+    // The task itself and its real sidecar are untouched.
+    expect(existsSync(join(dir, "task.json"))).toBe(true);
+    expect(existsSync(join(dir, "execution.json"))).toBe(true);
+  });
+
+  it("records the exact registered values the private prompt holds", () => {
+    const { store } = setup();
+    expect(store.executionSecrets("task_exec")).toContain(EMAIL);
+  });
+
   it("removes a sidecar that has no task to own it", () => {
     const root = mkdtempSync(join(tmpdir(), "penny-exec-"));
     dirs.push(root);

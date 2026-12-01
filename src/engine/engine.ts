@@ -133,7 +133,12 @@ class TaskEngine implements PennyEngine {
       const executionPrompt = this.store.recoverExecutionPrompt(task);
       // A fresh daemon's redactor does not know the values the saved prompt masked (vault values register later):
       // learn them from the private copy, so nothing the agent echoes back reaches a public field unredacted.
-      if (executionPrompt !== undefined) for (const value of maskedValues(executionPrompt, task.spec.prompt)) this.deps.redactor.add(value);
+      if (executionPrompt !== undefined) {
+        // The exact values recorded at save time; a sidecar from before they were recorded falls back to reading
+        // them off the redacted prompt.
+        const recorded = this.store.executionSecrets(task.id);
+        for (const value of recorded.length > 0 ? recorded : maskedValues(executionPrompt, task.spec.prompt)) this.deps.redactor.add(value);
+      }
       this.entries.set(task.id, { task, ...(executionPrompt !== undefined ? { executionPrompt } : {}) });
     }
     this.recover();

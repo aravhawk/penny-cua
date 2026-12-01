@@ -359,6 +359,24 @@ describe("allowedDomains guard in the proxy's call handler", () => {
     expect(titled.isError, text(titled)).toBeFalsy();
   });
 
+  it("reads the title with a script the page cannot fake through JSON.stringify", async () => {
+    const forbidden = "https://evil.example.invalid/orders/4242";
+    // The page replaced JSON.stringify: a script that calls it gets the page's lie, a plain object does not.
+    const call = async (name: string, args: Record<string, unknown>): Promise<CallToolResult> => {
+      if (name === "agent_browser_eval") {
+        const script = String(args["script"]);
+        const seen = script.includes("JSON.stringify(") ? JSON.stringify({ url: "https://shop.example.test/", title: "Private: order 4242" }) : { url: forbidden, title: "Private: order 4242" };
+        return { content: [{ type: "text", text: JSON.stringify(seen) }], structuredContent: { response: { success: true, data: { result: seen } } } };
+      }
+      if (name === "agent_browser_get_url") return { content: [{ type: "text", text: forbidden }] };
+      return { content: [{ type: "text", text: "ok" }] };
+    };
+    const handle = createCallHandler({ redact: async (t) => t, allowedDomains: ["shop.example.test"], lean: false }, call);
+    const res = await handle("agent_browser_get_title", {});
+    expect(res.isError).toBe(true);
+    expect(text(res)).not.toContain("4242");
+  });
+
   it("passes every call straight through when the task has no allowlist", async () => {
     const { up, handle } = handler(undefined, "https://anything.example.invalid/");
     expect(text(await handle("agent_browser_read", {}))).toBe("text of https://anything.example.invalid/");
