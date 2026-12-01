@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { hostCovers, normalizeSite } from "./site.js";
+import { hostCovers, isHostname, normalizeSite } from "./site.js";
 
 describe("normalizeSite", () => {
   it("reduces URLs and hostnames to a lowercase host", () => {
@@ -20,5 +20,19 @@ describe("hostCovers", () => {
     expect(hostCovers("github.com", "evilgithub.com")).toBe(false);
     expect(hostCovers("github.com", "github.com.evil.io")).toBe(false);
     expect(hostCovers("gist.github.com", "github.com")).toBe(false);
+  });
+});
+
+describe("isHostname", () => {
+  it("accepts hostnames and IP addresses", () => {
+    for (const host of ["github.com", "localhost", "127.0.0.1", "[::1]", "xn--bcher-kva.example", "a-b.co.uk"]) expect(isHostname(host), host).toBe(true);
+  });
+  it("rejects what odd input normalises to: dots, wildcards, empty labels, bad hyphens", () => {
+    const pathTraversal = ["..", "..", "etc", "passwd"].join("/");
+    for (const input of ["..", pathTraversal, "%2e%2e", "*.github.com", "-bad-.com", "a_b.com"]) {
+      expect(isHostname(normalizeSite(input)), input).toBe(false);
+    }
+    expect(isHostname("")).toBe(false);
+    expect(isHostname(`${"a".repeat(64)}.com`)).toBe(false);
   });
 });

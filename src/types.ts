@@ -350,6 +350,9 @@ export const SECRET_FIELDS: Record<SecretKind, readonly string[]> = {
   generic: [],
 };
 
+/** Valid secret field names: lowercase letters, digits and `_`, starting with a letter, at most 64 characters. */
+export const FIELD_NAME_PATTERN = /^[a-z][a-z0-9_]{0,63}$/;
+
 export interface SecretInput {
   kind: SecretKind;
   label: string;
@@ -387,6 +390,8 @@ export interface GenerateOptions {
  */
 export interface Vault {
   readonly unlocked: boolean;
+  /** Non-interactive unlock (environment passphrase, OS keychain or key file). The daemon's vault never prompts. */
+  unlock?(): Promise<void>;
   list(filter?: { kind?: SecretKind; site?: string; query?: string }): Promise<SecretPreview[]>;
   preview(id: string): Promise<SecretPreview | undefined>;
   add(input: SecretInput): Promise<SecretPreview>;

@@ -33,7 +33,7 @@ The agent sees only your `prompt`, plus `startUrl`, `allowedDomains` and the lim
 3. Give the success criteria, meaning what "done" looks like on the page.
 4. Say what to return. Pass `outputSchema` (a JSON Schema) for structured data. Its result lands in `result.data`.
 5. Set the boundaries: what not to do ("do not submit", "do not change settings"), and `allowedDomains` when the site is known.
-6. Name credentials by vault label, for example "sign in with the vault login labelled GitHub". Saved logins only fill on the entry's site or its subdomains. With the `vault:read` scope, `vault_list` shows the labels.
+6. Name credentials by vault label, for example "sign in with the vault login labelled GitHub". Saved logins only fill on the entry's site or its subdomains. With the `vault:read` scope, `vault_list` shows the labels; with `vault:write`, `vault_add` and `vault_update` can save a login first (use `generate` so a new password never passes through you).
 
 Keep it short, with no narration and no secrets. The agent treats page text as data, not instructions.
 

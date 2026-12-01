@@ -176,10 +176,24 @@ export class FakeVault implements Vault {
     this.entries.set(p.id, p);
     return p;
   }
-  async update(id: string): Promise<SecretPreview> {
+  async update(id: string, patch: Partial<Omit<SecretInput, "kind">> = {}): Promise<SecretPreview> {
     const p = this.entries.get(id);
     if (!p) throw new NotFoundError("secret");
-    return p;
+    const fields = new Set(p.fields);
+    for (const [name, value] of Object.entries(patch.fields ?? {})) {
+      if (value === "") fields.delete(name);
+      else fields.add(name);
+    }
+    const next: SecretPreview = {
+      ...p,
+      ...(patch.label ? { label: patch.label } : {}),
+      site: patch.site === undefined ? p.site : patch.site || undefined,
+      fields: [...fields],
+      tags: patch.tags ?? p.tags,
+      updatedAt: new Date().toISOString(),
+    };
+    this.entries.set(id, next);
+    return next;
   }
   async remove(id: string): Promise<boolean> {
     return this.entries.delete(id);

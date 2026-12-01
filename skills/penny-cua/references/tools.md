@@ -5,7 +5,7 @@ This covers every tool penny-cua's MCP server offers. Tools a token's scopes do 
 ## Contents
 
 - Task tools (scope `tasks`): `start_task`, `wait_task`, `get_task`, `answer_question`, `send_message`, `cancel_task`, `list_tasks`, `get_artifacts`
-- Vault tools (scopes `vault:read` and `vault:write`): `vault_list`, `vault_add`, `vault_remove`
+- Vault tools (scopes `vault:read` and `vault:write`): `vault_list`, `vault_show`, `vault_add`, `vault_update`, `vault_remove`
 - Task view, statuses, errors, resources, webhooks
 
 ## start_task
@@ -86,11 +86,16 @@ With `include_data`:
 
 ## Vault tools
 
-- `vault_list` (`vault:read`): `vault_list({"query": "github", "kind": "login", "site": "github.com"})`. Returns previews only: id, kind, label, site, field names and masked hints. Use the label in prompts.
-- `vault_add` (`vault:write`): `vault_add({"kind": "login", "label": "GitHub", "site": "github.com", "fields": {"username": "...", "password": "..."}, "tags": []})`. The secret travels through your conversation. Prefer asking the user to run `penny-cua vault add login --label GitHub --site github.com` on the host.
-- `vault_remove` (`vault:write`): `vault_remove({"id": "..."})`. Deletes the entry permanently.
-- Kinds are `login` (username, password, url, totp), `totp` (seed, issuer, account), `api_key` (key, service), `note` (text) and `generic`. Cards are never stored.
-- These tools fail with `vault_locked` (423) while the server's vault is locked. Only the host owner can fix that (see `penny-cua-setup`).
+Every vault tool returns previews (id, kind, label, site, field names, masked hints such as `a***@example.com`, tags, timestamps), never a stored value.
+
+- `vault_list` (`vault:read`): `vault_list({"query": "github", "kind": "login", "site": "github.com"})`. Returns `{count, entries}`. Use the label in prompts.
+- `vault_show` (`vault:read`): `vault_show({"id": "sec_k3j9x0a1b2c3"})`. Returns `{entry}` for one id.
+- `vault_add` (`vault:write`): `vault_add({"kind": "login", "label": "GitHub", "site": "github.com", "fields": {"username": "..."}, "generate": {"field": "password"}, "tags": []})`. Returns `{added}`. `generate` makes the password on the server, so it never passes through your conversation. Any value you put in `fields` does, so for an existing password prefer asking the user to run `penny-cua vault add login --label GitHub --site github.com` on the host. An entry with the same kind, label and site already there fails with `vault_conflict`. Pass `overwrite: true` to replace it (same id, all fields replaced), which returns `{replaced}`.
+- `vault_update` (`vault:write`): `vault_update({"id": "sec_k3j9x0a1b2c3", "label": "GitHub (work)", "site": "github.com", "tags": ["work"], "fields": {"username": "..."}, "remove_fields": ["totp"]})`. New fields are added. Changing a field that already has a value needs `overwrite: true`, for example `vault_update({"id": "sec_k3j9x0a1b2c3", "generate": {"field": "password"}, "overwrite": true})` to rotate a password. `replace_fields: true` keeps only the fields you pass. `"site": ""` removes the site. The kind cannot change. Returns `{updated, fields_set, fields_removed}`.
+- `vault_remove` (`vault:write`): `vault_remove({"id": "sec_k3j9x0a1b2c3"})`. Returns `{removed: true, id, kind, label}`, or `{removed: false, reason: "not_found"}` for an unknown id, so retrying is safe.
+- Kinds are `login` (username, password, url, totp), `totp` (seed, issuer, account), `api_key` (key, service), `note` (text) and `generic` (any lowercase field names). Each entry keeps its required field: login password or totp, totp seed, api_key key, note text. Cards are never stored, and TOTP seeds cannot be generated.
+- Ids, field names, labels, tags and sites are checked: ids look like `sec_...`, field names are lowercase letters, digits and `_`, and a site must be a hostname or a URL on one.
+- These tools fail with `vault_locked` (423) when the server cannot open the vault and `vault_not_initialized` (404) before `penny-cua vault init`. Only the host owner can fix either (see `penny-cua-setup`).
 
 ## Task view
 
@@ -140,6 +145,9 @@ Tool errors come back as `isError` with `{"error": {"code": "...", "message": ".
 | `conflict` | Wrong question, expired question, or a finished task. |
 | `queue_full` | More than `limits.maxQueued` (50) tasks queued. |
 | `vault_locked` | The vault is locked on the host. |
+| `vault_not_initialized` | No vault exists on the host yet. |
+| `vault_not_found` | Unknown vault id, or a field `vault_update` was asked to remove that the entry does not have. |
+| `vault_conflict` | `vault_add` found an entry with the same kind, label and site, or `vault_update` would change an existing field. Retry with `overwrite: true` if that is intended. |
 | `internal` | A server-side error. The message carries a request id that matches the server log. |
 
 Over HTTP, a missing or bad token is rejected before any tool runs (401), and repeated failures lock the IP or token prefix out for a while.

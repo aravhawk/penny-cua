@@ -14,7 +14,7 @@ describe("createMcpServer (transport independent, as used by stdio)", () => {
     const client = new Client({ name: "t", version: "1" });
     await client.connect(b);
     const names = (await client.listTools()).tools.map((t) => t.name);
-    expect(names).toEqual(expect.arrayContaining(["start_task", "wait_task", "vault_list", "vault_add", "vault_remove"]));
+    expect(names).toEqual(expect.arrayContaining(["start_task", "wait_task", "vault_list", "vault_show", "vault_add", "vault_update", "vault_remove"]));
     const started = jsonOf(await client.callTool({ name: "start_task", arguments: { prompt: "hi" } }));
     expect(engine.tasks.get(started.id)?.clientId).toBe("stdio");
     await client.close();

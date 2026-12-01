@@ -25,8 +25,8 @@ Tokens look like `pcua_<43 base64url chars>` (256 random bits). Only a SHA-256 h
 | Scope | Allows |
 | --- | --- |
 | `tasks` | start/get/wait/cancel/list tasks, send messages, answer questions, artifacts |
-| `vault:read` | `vault_list` (previews only: ids, labels, masked hints, never values) |
-| `vault:write` | `vault_add`, `vault_remove` (values passed to `vault_add` travel through the calling agent; prefer `penny-cua vault add` on the host) |
+| `vault:read` | `vault_list`, `vault_show` (previews only: ids, labels, field names, masked hints, never values) |
+| `vault:write` | `vault_add`, `vault_update`, `vault_remove` (values passed in `fields` travel through the calling agent; prefer `generate` or `penny-cua vault add` on the host). See [VAULT.md](VAULT.md#managing-the-vault-over-mcp) |
 | `admin` | everything, and visibility of other clients' tasks |
 
 Tools a token cannot use are not listed at all. Without `admin`, a client only sees tasks started by a token with the same name (others look like "not found").
@@ -99,4 +99,4 @@ A lockout on a token prefix also blocks the real token for `lockout.lockSec`: th
 
 ## Tools
 
-`start_task`, `get_task`, `wait_task`, `send_message`, `cancel_task`, `list_tasks`, `get_artifacts`, `answer_question`, plus `vault_list`, `vault_add`, `vault_remove` by scope. A task that needs a human decision returns `status: "waiting_input"` with a `needs_answer` object first in the response (`question_id`, `kind`, `prompt`, `options`); the caller relays it to its user and replies with `answer_question`. Resources: `penny://tasks/{id}` and `penny://tasks/{id}/artifacts/{artifactId}`.
+`start_task`, `get_task`, `wait_task`, `send_message`, `cancel_task`, `list_tasks`, `get_artifacts`, `answer_question`, plus `vault_list`, `vault_show`, `vault_add`, `vault_update` and `vault_remove` by scope (13 tools for an `admin` token; details in [VAULT.md](VAULT.md#managing-the-vault-over-mcp)). A task that needs a human decision returns `status: "waiting_input"` with a `needs_answer` object first in the response (`question_id`, `kind`, `prompt`, `options`); the caller relays it to its user and replies with `answer_question`. Resources: `penny://tasks/{id}` and `penny://tasks/{id}/artifacts/{artifactId}`.

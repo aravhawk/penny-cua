@@ -19,3 +19,12 @@ export function hostCovers(site: string, host: string): boolean {
   const h = normalizeSite(host);
   return h === s || h.endsWith(`.${s}`);
 }
+
+const HOST_LABEL = /^(?!-)[a-z0-9-]{1,63}(?<!-)$/;
+
+/** True for what a real site normalises to: a DNS hostname, an IPv4 address or a bracketed IPv6 address. */
+export function isHostname(host: string): boolean {
+  if (host.length === 0 || host.length > 253) return false;
+  if (/^\[[0-9a-f:.]+\]$/.test(host)) return true;
+  return host.split(".").every((label) => HOST_LABEL.test(label));
+}

@@ -1,6 +1,7 @@
 import type { GenerateOptions, Redactor, SecretInput, SecretKind, SecretPreview, Vault } from "../types.js";
 import { NotFoundError } from "../util/errors.js";
 import { existsSync } from "node:fs";
+import { VaultError } from "./errors.js";
 import type { FileVault } from "./vault.js";
 
 /**
@@ -23,6 +24,13 @@ export class LazyVault implements Vault {
 
   get unlocked(): boolean {
     return this.inner?.unlocked ?? false;
+  }
+
+  /** Unlocks without prompting (environment, keychain or key file). Fails with vault_not_initialized before `vault init`. */
+  async unlock(): Promise<void> {
+    const real = this.real;
+    if (!real) throw new VaultError("There is no vault yet. Run on the host: penny-cua vault init", "not_initialized", 404);
+    await real.unlock();
   }
 
   async list(filter?: { kind?: SecretKind; site?: string; query?: string }): Promise<SecretPreview[]> {

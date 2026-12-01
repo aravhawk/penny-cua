@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { connectClient, jsonOf, startTestServer, textOf, type TestServer } from "../../tests/server/harness.js";
 
@@ -238,11 +239,11 @@ describe("vault tools and scope gating", () => {
     expect(ts.vault.entries.size).toBe(0);
   });
 
-  it("vault:read can list previews but not add or remove", async () => {
+  it("vault:read can list and show previews but not add, update or remove", async () => {
     await ts.vault.add({ kind: "login", label: "GitHub", site: "github.com", fields: { username: "a", password: "super-secret-pw" } });
     await withClient(ts.token("reader", ["vault:read"]), async (c) => {
       const names = (await c.listTools()).tools.map((t) => t.name);
-      expect(names).toEqual(["vault_list"]);
+      expect(names).toEqual(["vault_list", "vault_show"]);
       const res = await c.callTool({ name: "vault_list", arguments: { site: "github.com" } });
       const body = jsonOf<{ count: number; entries: Array<{ label: string }> }>(res);
       expect(body.entries[0]?.label).toBe("GitHub");
@@ -264,18 +265,45 @@ describe("vault tools and scope gating", () => {
     ts.vault.entries.delete("sec_oldcard");
   });
 
-  it("vault:write can add (preview only) and remove", async () => {
+  it("vault:write can add (preview only), update and remove", async () => {
     await withClient(ts.token("writer", ["vault:read", "vault:write"]), async (c) => {
       const names = (await c.listTools()).tools.map((t) => t.name).sort();
-      expect(names).toEqual(["vault_add", "vault_list", "vault_remove"]);
+      expect(names).toEqual(["vault_add", "vault_list", "vault_remove", "vault_show", "vault_update"]);
       const tool = (await c.listTools()).tools.find((t) => t.name === "vault_add");
       expect(tool?.description).toContain("penny-cua vault add");
       const res = await c.callTool({ name: "vault_add", arguments: { kind: "api_key", label: "Stripe", fields: { key: "sk_live_VERYSECRET" } } });
       const added = jsonOf<{ added: { id: string; fields: string[] } }>(res).added;
       expect(added.fields).toEqual(["key"]);
       expect(textOf(res)).not.toContain("sk_live_VERYSECRET");
-      expect(jsonOf<{ removed: boolean }>(await c.callTool({ name: "vault_remove", arguments: { id: added.id } })).removed).toBe(true);
+      const updated = jsonOf<{ updated: { label: string; fields: string[] } }>(await c.callTool({ name: "vault_update", arguments: { id: added.id, label: "Stripe live", fields: { service: "stripe" } } })).updated;
+      expect(updated).toMatchObject({ label: "Stripe live", fields: ["key", "service"] });
+      expect(jsonOf(await c.callTool({ name: "vault_remove", arguments: { id: added.id } }))).toEqual({ removed: true, id: added.id, kind: "api_key", label: "Stripe live" });
+      expect(jsonOf(await c.callTool({ name: "vault_remove", arguments: { id: added.id } }))).toEqual({ removed: false, id: added.id, reason: "not_found" });
     });
+  });
+
+  it("gives vault:write alone the write tools, and audits vault actions by id and field name, never values", async () => {
+    const own = await startTestServer();
+    try {
+      const { client: writeOnly, close: closeWriteOnly } = await connectClient(own.url, own.token("write-only", ["vault:write"]));
+      expect((await writeOnly.listTools()).tools.map((t) => t.name).sort()).toEqual(["vault_add", "vault_remove", "vault_update"]);
+      await closeWriteOnly();
+
+      const { client: c, close } = await connectClient(own.url, own.token("vault-audited", ["vault:read", "vault:write"]));
+      const added = jsonOf<{ added: { id: string } }>(await c.callTool({ name: "vault_add", arguments: { kind: "login", label: "Audited", site: "example.com", fields: { username: "audit-user-name", password: "audit-password-value" } } })).added;
+      await c.callTool({ name: "vault_update", arguments: { id: added.id, fields: { password: "audit-password-rotated" }, overwrite: true } });
+      await c.callTool({ name: "vault_remove", arguments: { id: added.id } });
+      await close();
+
+      const records = own.audit.tail(100).filter((r) => r.client === "vault-audited");
+      expect(records.map((r) => r.action)).toEqual(["vault_add", "vault_update", "vault_remove"]);
+      expect(records.every((r) => r.outcome === "ok" && r.detail?.startsWith("vault:sec_"))).toBe(true);
+      expect(records[1]?.detail).toContain("set=password");
+      const raw = readFileSync(own.paths.auditLog, "utf8") + own.logs.join("\n");
+      for (const secret of ["audit-user-name", "audit-password-value", "audit-password-rotated"]) expect(raw).not.toContain(secret);
+    } finally {
+      await own.close();
+    }
   });
 
   it("reports a locked vault as an error", async () => {

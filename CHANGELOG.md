@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+MCP credential management: a calling agent can set up and maintain vault entries end to end without the CLI. New tools `vault_show` (`vault:read`, one preview by id) and `vault_update` (`vault:write`: label, site, tags, add/overwrite/remove fields, `replace_fields`). `vault_add` and `vault_update` take `generate` to create a password on the server that never passes through the caller. `vault_add` now refuses an entry with the same kind, label and site (`vault_conflict`) unless `overwrite: true`, which replaces it in place; `vault_update` needs `overwrite: true` to change a field that already has a value. `vault_remove` returns `{removed: false, reason: "not_found"}` for an unknown id and adds the deleted entry's kind and label. Ids, field names, labels, tags and sites are validated (no path characters, control characters or non-hostname sites), values sent to the vault tools are registered with the daemon's redactor, and no tool returns a stored value. Details in docs/VAULT.md.
+
+Fixes: the MCP vault tools reported `vault_locked` on a freshly started daemon until a task had opened the vault, and pointed at a `penny-cua vault unlock` command that does not exist. They now open the vault the way the identity tools do (environment passphrase, keychain or key file, never a prompt) and say what to configure when that fails; before `vault init` they return `vault_not_initialized`. Removing a vault id that does not exist no longer rewrites `vault.json` and rotates `vault.json.bak`.
+
 ## 1.0.1
 
 A task whose agent ends its turn without calling `finish_task` no longer succeeds. The runner reminds the agent in the same session, up to twice (the first reminder no longer says "do not browse any further"), and then fails the task with `agent stopped without finishing`, keeping the last agent message in the summary. The browser `eval` tool accepts a plain expression or statements that `return` (and `await`); scripts with a top-level `return` used to fail with `Illegal return statement`, and the tool description and browser prompt now say so.

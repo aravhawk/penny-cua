@@ -22,7 +22,7 @@ What penny-cua protects, from whom, and what it does not. Report vulnerabilities
 
 **A misbehaving agent or model** runs with an allow-listed environment (no `PENNY_*`, no vault passphrase, no tokens), in the task directory, under a permission policy that allows computer-use tools and denies shell and writes outside the task directory. Its tools reach the daemon through a loopback RPC with a token valid for that task only.
 
-**A confused or malicious calling agent** is limited by its token's scopes, by budget, step and time caps, and by payment approval that only Link can give: bound to amount, currency and merchant, single-use and short-lived. A calling agent can cancel a payment but cannot approve one.
+**A confused or malicious calling agent** is limited by its token's scopes, by budget, step and time caps, by vault tools that return previews and never values (`vault:write` can add, change and delete entries, but nothing reads a value back, and overwriting an existing field needs an explicit `overwrite`), and by payment approval that only Link can give: bound to amount, currency and merchant, single-use and short-lived. A calling agent can cancel a payment but cannot approve one.
 
 **A payment going wrong** is limited by Link's own controls (you approve each request in the Link app; $500 per payment and per day; one-time cards) and by the daemon: it creates the request, reads its `status` rather than an exit code, re-reads the page total (0.5%) before the card is fetched, types only on the approved merchant's host, and cancels the request on any mismatch or failure. The card never goes through the model, a tool result or a log, and is registered with the redactor.
 
@@ -44,7 +44,7 @@ What penny-cua protects, from whom, and what it does not. Report vulnerabilities
 
 ## Hardening checklist
 
-1. One token per caller, with the narrowest scopes. Use `vault:*` scopes only when needed.
+1. One token per caller, with the narrowest scopes. Use `vault:*` scopes only when needed: `vault:write` lets a client replace or delete saved logins.
 2. Bind to 127.0.0.1; expose through a tunnel; set `publicUrl` (and `allowedHosts` for any other name). Leave `trustProxy` on `auto` so proxy headers are trusted only from the local tunnel.
 3. Run as a dedicated user; keep `permissions: "allow-computer-use"`.
 4. Set `limits.budgetUsd`, `limits.dailyBudgetUsd`, `limits.maxSteps`.

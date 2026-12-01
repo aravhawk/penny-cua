@@ -9,6 +9,7 @@ export type VaultErrorReason =
   | "unsupported_version"
   | "keychain_unavailable"
   | "not_found"
+  | "conflict"
   | "invalid_input"
   | "cards_not_stored";
 

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, readFileSync, rmSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { GenerateOptions, Redactor, SecretInput, SecretKind, SecretPreview, Vault } from "../types.js";
-import { SECRET_FIELDS } from "../types.js";
+import { FIELD_NAME_PATTERN, SECRET_FIELDS } from "../types.js";
 import { InvalidInputError } from "../util/errors.js";
 import { writeFileAtomic } from "../util/fs.js";
 import { newId } from "../util/ids.js";
@@ -112,7 +112,7 @@ function normalizeInput(input: SecretInput): Omit<SecretRecord, "createdAt" | "u
   for (const [name, value] of Object.entries(input.fields)) {
     if (typeof value !== "string") throw new InvalidInputError(`Field ${name} must be a string`);
     if (value === "") continue;
-    if (!/^[a-z][a-z0-9_]{0,63}$/.test(name)) throw new InvalidInputError(`Invalid field name: ${name}`);
+    if (!FIELD_NAME_PATTERN.test(name)) throw new InvalidInputError(`Invalid field name: ${name}`);
     if (known.length > 0 && !known.includes(name)) {
       throw new InvalidInputError(`Field "${name}" is not valid for kind ${input.kind} (allowed: ${known.join(", ")})`);
     }
@@ -532,7 +532,10 @@ export class FileVault implements VaultAdmin {
     return this.toPreview(id, rec);
   }
 
+  /** Deletes a record. A missing id returns false without rewriting the file (so vault.json.bak is kept). */
   async remove(id: string): Promise<boolean> {
+    const { file } = await this.snapshot();
+    if (!file.records.some((r) => r.id === id)) return false;
     return this.mutate((draft) => draft.records.delete(id));
   }
 

@@ -51,7 +51,8 @@ penny-cua token create my-agent --scopes tasks   # printed once, stored hashed
 ```
 
 Or let the host launch it: `{"command": "npx", "args": ["-y", "penny-cua", "serve", "--stdio"]}`. The tools are `start_task`, `get_task`, `wait_task`,
-`send_message`, `cancel_task`, `list_tasks`, `get_artifacts` and `answer_question`. A paused task shows up like this:
+`send_message`, `cancel_task`, `list_tasks`, `get_artifacts` and `answer_question`, plus `vault_list`, `vault_show`, `vault_add`, `vault_update`
+and `vault_remove` for tokens with the `vault:read`/`vault:write` scopes. A paused task shows up like this:
 
 ```json
 { "task_id": "task_k3j9x0a1b2c3", "status": "waiting_input",
@@ -81,7 +82,8 @@ penny-cua vault init
 penny-cua vault add login --label GitHub --site github.com    # hidden prompts; nothing goes through argv
 ```
 
-Saved logins sign in automatically, TOTP codes come from the vault, email codes and links are read over IMAP or Gmail, new accounts get a generated password saved before it is used,
+A calling agent with the `vault:write` scope can also add, update and remove entries over MCP, with server-generated passwords that never pass through it
+([docs/VAULT.md](docs/VAULT.md#managing-the-vault-over-mcp)). Saved logins sign in automatically, TOTP codes come from the vault, email codes and links are read over IMAP or Gmail, new accounts get a generated password saved before it is used,
 and new accounts get a generated password saved before it is used. Details and the captcha ladder are in [docs/IDENTITY.md](docs/IDENTITY.md).
 
 ## Payments
