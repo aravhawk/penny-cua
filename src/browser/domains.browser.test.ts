@@ -31,6 +31,11 @@ describe.skipIf(!hasBrowser)("allowedDomains in a real browser with the default 
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), "penny-domains-"));
     site = createServer((req, res) => {
+      if (req.url === "/go-away") {
+        res.writeHead(302, { location: `http://localhost:${port}/away` });
+        res.end();
+        return;
+      }
       res.setHeader("content-type", "text/html");
       res.end(`<html><title>Page ${req.headers.host ?? ""}</title><body><a href="http://localhost:${port}/away">Leave</a></body></html>`);
     });
@@ -67,6 +72,13 @@ describe.skipIf(!hasBrowser)("allowedDomains in a real browser with the default 
       const opened = await call("agent_browser_open", { url: `http://127.0.0.1:${port}/` });
       expect(opened.isError, textOf(opened)).toBeFalsy();
       expect(await env.driver.url()).toBe(`http://127.0.0.1:${port}/`);
+
+      const read = await call("agent_browser_read", {});
+      expect(read.isError, textOf(read)).toBeFalsy();
+      expect(textOf(read)).toContain("Leave");
+      const readAway = await call("agent_browser_read", { url: `http://127.0.0.1:${port}/go-away` });
+      expect(readAway.isError).toBe(true);
+      expect(textOf(readAway)).toMatch(/blocked http:\/\/localhost:\d+\/away.*withheld/);
 
       const refused = await call("agent_browser_open", { url: `http://localhost:${port}/` });
       expect(refused.isError).toBe(true);

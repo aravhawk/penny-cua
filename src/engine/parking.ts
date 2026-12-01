@@ -3,6 +3,7 @@ import type { Logger } from "../util/logger.js";
 import type { BrowserEnvironment } from "./deps.js";
 
 interface Parked {
+  /** The task that last ran in this browser: its page is what the browser shows. */
   taskId: string;
   session: string;
   env: BrowserEnvironment;
@@ -11,14 +12,15 @@ interface Parked {
 
 /**
  * Keeps a finished task's browser open for a while, so a task that continues it (`resumeFrom`) finds the same
- * tab, URL and page state instead of a fresh about:blank. At most one browser is parked per profile: a
- * Chromium profile can only be open in one browser at a time, so a new task on the same profile either takes
- * the parked browser over (it continues that task) or closes it first.
+ * tab, URL and page state instead of a fresh about:blank.
+ *
+ * Ownership is per profile, because a Chromium profile can only be open in one browser at a time: the engine
+ * never runs two tasks on one profile at once, and at most one browser is parked per profile. A new task on
+ * the profile either takes the parked browser over (it continues the task that browser last ran) or closes it
+ * before launching its own.
  */
 export class BrowserParking {
   private readonly parked = new Map<string, Parked>();
-  /** Sessions a running task holds; a second continuation of the same task must not share its browser. */
-  private readonly active = new Set<string>();
 
   constructor(
     private readonly ttlMs: number,
@@ -42,37 +44,19 @@ export class BrowserParking {
   }
 
   /**
-   * Make `profile` free for a new task that will use browser session `session`. A parked browser with that
-   * session is handed over (left running and forgotten here), so the new task's environment attaches to it;
-   * any other parked browser on the profile is closed. Returns true when a parked browser on `profile` was
-   * handed over (one parked under another profile is relaunched by agent-browser, so its page does not survive).
+   * Free `profile` for a task about to launch its browser. When `want` names the parked browser exactly (same
+   * session, and last run by the task being continued), that browser is handed over: it stays open and its
+   * environment is returned, for the caller to `detach()` once its own environment is up, or to `cleanup()`
+   * if the launch fails. Any other parked browser on the profile is closed and undefined is returned.
    */
-  async claim(profile: string, session: string): Promise<boolean> {
-    this.active.add(session);
-    let adopted = false;
-    for (const [key, entry] of [...this.parked]) {
-      const same = entry.session === session;
-      if (!same && key !== profile) continue;
-      this.parked.delete(key);
-      clearTimeout(entry.timer);
-      if (same && entry.env.detach) {
-        await entry.env.detach().catch((err: unknown) => this.logger.debug("parked browser detach failed", { error: errorMessage(err) }));
-        adopted ||= key === profile;
-      } else {
-        await this.close(entry.env);
-      }
-    }
-    return adopted;
-  }
-
-  /** Whether a running task holds browser session `session`. */
-  inUse(session: string): boolean {
-    return this.active.has(session);
-  }
-
-  /** A run that claimed `session` has ended (its browser is parked or closed next). */
-  done(session: string): void {
-    this.active.delete(session);
+  async take(profile: string, want?: { session: string; taskId: string }): Promise<BrowserEnvironment | undefined> {
+    const entry = this.parked.get(profile);
+    if (!entry) return undefined;
+    this.parked.delete(profile);
+    clearTimeout(entry.timer);
+    if (want && entry.session === want.session && entry.taskId === want.taskId) return entry.env;
+    await this.close(entry.env);
+    return undefined;
   }
 
   /** The task whose browser is parked on `profile`, if any. */
@@ -97,4 +81,45 @@ export class BrowserParking {
   private async close(env: BrowserEnvironment): Promise<void> {
     await env.cleanup().catch((err: unknown) => this.logger.warn("browser cleanup failed", { error: errorMessage(err) }));
   }
+}
+
+/** Query and fragment parameters that carry credentials (sign-in tokens, magic links, OAuth codes, signatures). */
+const CREDENTIAL_PARAM = /token|code|key|secret|pass|pwd|auth|session|sid|sig|otp|magic|jwt|nonce|ticket|credential|login|state|hash|access|refresh/i;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** A path segment that looks like a token (a JWT, or a long opaque string) rather than a page name. */
+function tokenLike(segment: string): boolean {
+  if (/^eyJ[\w-]{4,}\.[\w-]{4,}/.test(segment)) return true;
+  return segment.length >= 32 && /^[\w\-.~%]+$/.test(segment) && /\d/.test(segment) && /[a-z]/i.test(segment) && !UUID.test(segment);
+}
+
+/**
+ * The URL to keep for reopening in a continuation, or undefined when it must not be stored: it contains a
+ * registered secret (`redact` changes it), carries credentials (user info, token-like parameters or path
+ * segments such as magic links and OAuth callbacks), or is not a plain http(s) page.
+ */
+export function resumableUrl(url: string, redact: (text: string) => string): string | undefined {
+  const trimmed = url.trim();
+  if (!trimmed || redact(trimmed) !== trimmed) return undefined;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return undefined;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return undefined;
+  if (parsed.username || parsed.password) return undefined;
+  const hashParams = new URLSearchParams(parsed.hash.replace(/^#/, ""));
+  for (const params of [parsed.searchParams, hashParams]) {
+    for (const [name, value] of params) {
+      if (CREDENTIAL_PARAM.test(name) || tokenLike(value)) return undefined;
+    }
+  }
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(parsed.pathname);
+  } catch {
+    return undefined;
+  }
+  if (redact(decoded) !== decoded || parsed.pathname.split("/").some(tokenLike)) return undefined;
+  return trimmed;
 }

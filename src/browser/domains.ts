@@ -1,41 +1,62 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { pageUrl, type UpstreamCall } from "./batch.js";
 
-/** Normalize a task's allowedDomains ("Example.com", "*.example.com", "https://example.com/x") to bare lowercase hosts. */
-export function parseAllowedDomains(raw: string | readonly string[] | undefined): string[] {
+const HOSTNAME = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
+
+function rawEntries(raw: string | readonly string[] | undefined): string[] {
   const list = typeof raw === "string" ? raw.split(",") : (raw ?? []);
-  const out: string[] = [];
-  for (const item of list) {
-    let host = item.trim().toLowerCase();
-    if (!host) continue;
-    if (host.includes("://")) {
-      try {
-        host = new URL(host).hostname;
-      } catch {
-        continue;
-      }
+  return list.map((item) => item.trim()).filter(Boolean);
+}
+
+/** One allowedDomains entry ("Example.com", "*.example.com", "https://example.com/x") as a bare lowercase host, or undefined when it names no host. */
+function normalizeEntry(entry: string): string | undefined {
+  let host = entry.toLowerCase();
+  if (host.includes("://")) {
+    try {
+      host = new URL(host).hostname;
+    } catch {
+      return undefined;
     }
-    host = host.replace(/^\*\./, "").replace(/^\.+|\.+$/g, "").replace(/\/.*$/, "").replace(/:\d+$/, "");
+  }
+  host = host.replace(/^\*\./, "").replace(/[/?#].*$/, "").replace(/:\d+$/, "").replace(/\.$/, "");
+  return HOSTNAME.test(host) ? host : undefined;
+}
+
+/** Normalize a task's allowedDomains to bare lowercase hosts. Entries that name no host are dropped; see {@link allowedDomainsError}. */
+export function parseAllowedDomains(raw: string | readonly string[] | undefined): string[] {
+  const out: string[] = [];
+  for (const entry of rawEntries(raw)) {
+    const host = normalizeEntry(entry);
     if (host && !out.includes(host)) out.push(host);
   }
   return out;
 }
 
+/** Why an allowedDomains list is unusable (an entry that names no host), or undefined when every entry is a host. */
+export function allowedDomainsError(raw: string | readonly string[] | undefined): string | undefined {
+  const bad = rawEntries(raw).filter((entry) => !normalizeEntry(entry));
+  if (Array.isArray(raw) && raw.some((entry) => typeof entry !== "string" || !entry.trim())) return "allowedDomains entries must be non-empty host names";
+  return bad.length > 0 ? `allowedDomains entries must be host names such as example.com; not a host: ${bad.slice(0, 3).map((b) => JSON.stringify(b.slice(0, 80))).join(", ")}` : undefined;
+}
+
 /** Pages a browser shows on its own (blank tab, error pages); never a site the agent could work on. */
 const NEUTRAL = /^(about:|chrome-error:|data:,?$)/i;
+/** "host:port/path" with no scheme: `new URL` would read "host:" as a scheme. */
+const HOST_PORT = /^[^/:?#\s]+:\d+(?:[/?#]|$)/;
 
 /**
  * True when `url` may be visited under `domains`: an http(s) page whose host is a listed domain or a subdomain
- * of one, or a neutral browser page. Everything else (other hosts, file:, javascript:, chrome:) is refused.
- * An empty list allows everything.
+ * of one, or a neutral browser page. Everything else (other hosts, file:, javascript:, chrome:, an empty or
+ * unknown address) is refused. An empty list allows everything.
  */
 export function isUrlAllowed(url: string, domains: readonly string[]): boolean {
   if (domains.length === 0) return true;
   const trimmed = url.trim();
-  if (!trimmed || NEUTRAL.test(trimmed)) return true;
+  if (!trimmed) return false;
+  if (NEUTRAL.test(trimmed)) return true;
   let parsed: URL;
   try {
-    parsed = new URL(trimmed);
+    parsed = new URL(HOST_PORT.test(trimmed) ? `https://${trimmed}` : trimmed);
   } catch {
     // A bare host ("example.com/path") is how agents often pass URLs to open.
     try {
@@ -56,39 +77,58 @@ const URL_ARGS: Record<string, string> = {
   agent_browser_tab_new: "url",
   agent_browser_read: "url",
 };
+const READ = "agent_browser_read";
 
 const blocked = (text: string): CallToolResult => ({ isError: true, content: [{ type: "text", text }] });
 
+/** The page `read` actually fetched, after redirects (agent-browser reports it as finalUrl). */
+function readFinalUrl(result: CallToolResult): string | undefined {
+  const data = (result.structuredContent as { response?: { data?: { finalUrl?: unknown; url?: unknown } } } | undefined)?.response?.data;
+  const url = data?.finalUrl ?? data?.url;
+  return typeof url === "string" ? url : undefined;
+}
+
 /**
  * Enforces a task's allowedDomains inside the browser proxy, in front of agent-browser. A tool call that would
- * load a disallowed URL is refused before it runs; after any other call the current page is checked, and if it
- * ended up on a disallowed site (a link, a redirect, script navigation) the browser is sent back and the call's
- * output is withheld, so the agent never reads that page.
+ * load a disallowed URL is refused before it runs; `read` of the current tab is refused while the tab is on a
+ * disallowed (or unknown) page, and a `read` that was redirected off the list is withheld; after any other call
+ * the current page is checked, and if it ended up on a disallowed site (a link, a redirect, script navigation)
+ * the browser is sent back and the call's output is withheld, so the agent never reads that page.
+ *
+ * This is navigation-level: it governs the page the browser shows, not every request that page makes.
  */
 export class NavigationGuard {
-  constructor(
-    private readonly domains: readonly string[],
-    private readonly call: UpstreamCall,
-  ) {}
+  private readonly domains: readonly string[];
+  /** True when the task set an allowlist, even one with no usable host (which then allows no site at all). */
+  readonly active: boolean;
 
-  get active(): boolean {
-    return this.domains.length > 0;
+  constructor(policy: string | readonly string[] | undefined, private readonly call: UpstreamCall) {
+    this.domains = parseAllowedDomains(policy);
+    this.active = rawEntries(policy).length > 0;
+  }
+
+  allows(url: string): boolean {
+    if (!this.active) return true;
+    if (this.domains.length === 0) return NEUTRAL.test(url.trim());
+    return isUrlAllowed(url, this.domains);
   }
 
   private refusal(url: string): string {
-    return `penny-cua blocked ${url.slice(0, 200)}: this task may only visit ${this.domains.join(", ")}. Stay on those sites.`;
+    const shown = url.trim() ? url.slice(0, 200) : "a page whose address could not be read";
+    return `penny-cua blocked ${shown}: this task may only visit ${this.domains.join(", ") || "no site (its allowedDomains has no valid host)"}. Stay on those sites.`;
   }
 
-  /** Refusal for a call that would load a disallowed URL, else undefined. */
+  /** Refusal for a call that would load a disallowed URL, checked from its arguments alone (a batch is checked whole, before any step runs). */
   check(name: string, args: Record<string, unknown>): CallToolResult | undefined {
     if (!this.active) return undefined;
     const key = URL_ARGS[name];
     const target = key ? args[key] : undefined;
-    if (typeof target === "string" && target.trim() && !isUrlAllowed(target, this.domains)) return blocked(this.refusal(target));
-    if (name === "agent_browser_batch" && Array.isArray(args["actions"])) {
-      for (const action of args["actions"] as unknown[]) {
+    if (typeof target === "string" && target.trim() && !this.allows(target)) return blocked(this.refusal(target));
+    if (name === "agent_browser_batch") {
+      const actions = Array.isArray(args["actions"]) ? (args["actions"] as unknown[]) : [];
+      for (const action of actions) {
         const step = typeof action === "object" && action !== null ? (action as Record<string, unknown>) : {};
-        if (step["do"] === "open" && typeof step["value"] === "string" && !isUrlAllowed(step["value"], this.domains)) return blocked(`Nothing ran: ${this.refusal(step["value"])}`);
+        if (step["do"] === "open" && typeof step["value"] === "string" && !this.allows(step["value"])) return blocked(`Nothing ran: ${this.refusal(step["value"])}`);
       }
     }
     return undefined;
@@ -97,20 +137,36 @@ export class NavigationGuard {
   /** Run one upstream call under the guard: refuse disallowed targets up front, and pull the browser back off a disallowed page afterwards. */
   async run(name: string, args: Record<string, unknown>, upstream: () => Promise<CallToolResult>): Promise<CallToolResult> {
     const refused = this.check(name, args);
-    if (refused) return refused;
+    if (refused || !this.active) return refused ?? upstream();
+    if (name === READ) return this.read(args, upstream);
     const result = await upstream();
-    if (!this.active || name === "agent_browser_read") return result;
     const escaped = await this.enforce();
     return escaped ? blocked(escaped) : result;
   }
 
-  /** If the current page is outside the allowed domains, go back (or to a blank page) and say so. */
+  /** `read` fetches without moving the browser: check the tab it reads (no url) and the page it ended on. */
+  private async read(args: Record<string, unknown>, upstream: () => Promise<CallToolResult>): Promise<CallToolResult> {
+    const target = typeof args["url"] === "string" && args["url"].trim() ? args["url"] : undefined;
+    if (!target) {
+      const current = await pageUrl(this.call);
+      if (!this.allows(current)) return blocked(`${this.refusal(current)} The current tab was not read.`);
+    }
+    const result = await upstream();
+    if (result.isError) return result;
+    const final = readFinalUrl(result);
+    if (final === undefined || !this.allows(final)) return blocked(`${this.refusal(final ?? "")} The page's text was withheld.`);
+    return result;
+  }
+
+  /** If the current page is outside the allowed domains (or its address cannot be read), go back (or to a blank page) and say so. */
   async enforce(): Promise<string | undefined> {
     const url = await pageUrl(this.call);
-    if (isUrlAllowed(url, this.domains)) return undefined;
-    await this.call("agent_browser_back", {}).catch(() => undefined);
-    const after = await pageUrl(this.call);
-    if (!isUrlAllowed(after, this.domains)) await this.call("agent_browser_open", { url: "about:blank" }).catch(() => undefined);
-    return `${this.refusal(url)} The browser went back; its output was withheld.`;
+    if (this.allows(url)) return undefined;
+    if (url.trim()) {
+      await this.call("agent_browser_back", {}).catch(() => undefined);
+      if (this.allows(await pageUrl(this.call))) return `${this.refusal(url)} The browser went back; its output was withheld.`;
+    }
+    await this.call("agent_browser_open", { url: "about:blank" }).catch(() => undefined);
+    return `${this.refusal(url)} The browser was sent to a blank page; its output was withheld.`;
   }
 }

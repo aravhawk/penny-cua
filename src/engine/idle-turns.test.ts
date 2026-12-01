@@ -49,8 +49,9 @@ describe("turns that end without a tool call", () => {
     expect(task.status).toBe("succeeded");
     const events = [];
     for await (const e of h.engine.events(task.id)) events.push(e);
-    const reminders = events.filter((e) => e.type === "log" && /reminder \d of 3/.test(e.text));
-    expect(reminders.map((e) => (e.type === "log" ? /reminder (\d)/.exec(e.text)?.[1] : ""))).toEqual(["1", "2", "1", "2", "3", "1", "2", "3"]);
+    const logs = events.flatMap((e) => (e.type === "log" && /without finish_task/.test(e.text) ? [e.text] : []));
+    // A turn that worked and then stopped is reminded without spending the idle budget; idle turns count from 1 again.
+    expect(logs.map((t) => /reminder (\d) of 3 in a row/.exec(t)?.[1] ?? "worked")).toEqual(["1", "2", "worked", "1", "2", "worked", "1", "2"]);
   });
 
   it("still fails, bounded, when the agent never makes a tool call again", async () => {
@@ -61,6 +62,30 @@ describe("turns that end without a tool call", () => {
     const sent = prompts(h);
     expect(sent).toHaveLength(4);
     expect(sent[3]).toContain("Final reminder");
+  });
+
+  it("does not count the first idle turn after a working turn as the second in a row", async () => {
+    const h = harness({
+      config: { escalation: { agent: "mock", steps: 2 } },
+      script: { caps: { models: [DEEPSEEK], efforts: ["high", "low", "max"] }, turns: [[snapshot], [think], [snapshot, finish]] },
+      agentExtra: { model: DEEPSEEK },
+    });
+    const task = await h.run();
+    expect(task.status).toBe("succeeded");
+    const sent = h.mockLog().filter((e) => e.type === "prompt") as unknown as Array<{ effort: string; text: string }>;
+    expect(sent.map((p) => p.effort)).toEqual(["high", "high", "high"]);
+    expect(sent[2]?.text).toMatch(/reasoning only and no tool call/);
+    expect(task.usage.escalations).toBe(0);
+  });
+
+  it("does not treat a rejected finish_task as progress that resets the idle count", async () => {
+    const badFinish = { call: "penny.finish_task", args: { outcome: "success", summary: "done" } };
+    const h = harness({ script: { turns: [[think], [badFinish], [think], [think], [snapshot, finish]] } });
+    const task = await h.run({ outputSchema: { type: "object", required: ["heading"] } });
+    expect(task.status).toBe("failed");
+    expect(task.error).toMatch(/3 reminders in a row/);
+    expect(h.mockLog().some((e) => e.type === "toolResult" && String(e["text"]).includes("does not match the output schema"))).toBe(true);
+    expect(prompts(h)).toHaveLength(4);
   });
 
   it("retries at a higher reasoning effort after two idle turns in a row, when escalation applies to the agent", async () => {

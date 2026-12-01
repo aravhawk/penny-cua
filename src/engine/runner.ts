@@ -27,7 +27,7 @@ import { UsageMeter } from "./acp/usage.js";
 import type { BrowserEnvironment, EngineDeps } from "./deps.js";
 import type { HitlBroker } from "./hitl.js";
 import type { SpendLedger } from "./ledger.js";
-import type { BrowserParking } from "./parking.js";
+import { resumableUrl, type BrowserParking } from "./parking.js";
 import { buildPrompt } from "./prompt.js";
 import type { TaskStore } from "./store.js";
 import { createBuiltinTools } from "./tools/builtin.js";
@@ -181,6 +181,8 @@ export class TaskRun {
   private visionAsked = 0;
   private profile = "default";
   private browserSession = "";
+  /** A parked browser taken over for this run, until this run's own environment is up (then detached) or its launch failed (then closed). */
+  private handover: BrowserEnvironment | undefined;
   private keepAliveTimer: NodeJS.Timeout | undefined;
 
   constructor(
@@ -297,15 +299,21 @@ export class TaskRun {
       this.logger[level](text);
       this.host.emit(this.taskId, { type: "log", level, text });
     };
-    // A continuation (resumeFrom, or a recovered run) reuses the browser session it continues, so a browser
-    // parked at the end of that run is taken over with its tab, URL and page state intact.
-    const continued = this.opts.recovery ? store.readRuntime(this.taskId) : task.spec.resumeFrom ? store.readRuntime(task.spec.resumeFrom) : undefined;
+    // A continuation (resumeFrom, or a recovered run) on the same profile reuses the browser session it
+    // continues, so a browser parked at the end of that task's run is taken over with its tab, URL and page
+    // state intact. The engine never runs two tasks on one profile at once, so nothing else holds it now.
+    const sourceId = this.opts.recovery ? this.taskId : task.spec.resumeFrom;
+    const source = sourceId ? this.host.getTask(sourceId) : undefined;
+    const continued = sourceId ? store.readRuntime(sourceId) : undefined;
     this.profile = sanitizeProfileName(task.spec.profile ?? "default");
-    const reuse = continued?.browserSession && !this.host.browsers?.inUse(continued.browserSession) ? continued.browserSession : undefined;
-    this.browserSession = reuse ?? `pc-${this.taskId}`;
-    const adopted = (await this.host.browsers?.claim(this.profile, this.browserSession)) ?? false;
-    if (adopted) log("info", "browser: continuing in the browser the earlier task left open");
+    const sameProfile = source !== undefined && sanitizeProfileName(source.spec.profile ?? "default") === this.profile;
+    this.browserSession = sameProfile && continued?.browserSession ? continued.browserSession : `pc-${this.taskId}`;
+    this.handover = await this.host.browsers?.take(this.profile, sourceId && sameProfile ? { session: this.browserSession, taskId: sourceId } : undefined);
+    if (this.handover) log("info", "browser: continuing in the browser the earlier task left open");
     this.env = await deps.browserFactory({ taskId: this.taskId, spec: task.spec, rpc: { endpoint: rpc.endpoint, token }, taskDir, session: this.browserSession, log });
+    const adopted = this.handover !== undefined;
+    await this.handover?.detach?.().catch((err: unknown) => this.logger.debug("parked browser detach failed", { error: errorMessage(err) }));
+    this.handover = undefined;
     if (this.ended || this.interrupted) return;
 
     const ctx = this.createContext(taskDir, this.env);
@@ -362,6 +370,7 @@ export class TaskRun {
     await conn.applyModel(this.baseModel, session.configOptions);
     if (this.ended || this.interrupted) return;
 
+    if (adopted) await this.leaveDisallowedPage(task.spec);
     if (continued?.lastUrl && !task.spec.startUrl) await this.restorePage(continued.lastUrl, task.spec);
     if (this.ended || this.interrupted) return;
 
@@ -407,9 +416,12 @@ export class TaskRun {
         prompt = `Message from the user (new instruction, takes priority): ${next}`;
         continue;
       }
-      idleTurns = this.turnToolCalls > 0 ? 1 : idleTurns + 1;
-      const nudge = NUDGES[idleTurns - 1];
-      if (!nudge) {
+      // idleTurns counts turns in a row with no tool call (finish_task does not count: it moves nothing). A turn
+      // that worked and then stopped gets the first reminder without spending any of the idle budget.
+      const worked = this.turnToolCalls > 0;
+      idleTurns = worked ? 0 : idleTurns + 1;
+      const nudge = NUDGES[Math.max(idleTurns - 1, 0)];
+      if (!nudge || idleTurns > NUDGES.length) {
         this.ended = {
           status: "failed",
           error: `agent stopped without finishing: it ended its turn without calling finish_task, even after ${NUDGES.length} reminders in a row with no tool call in between`,
@@ -420,13 +432,15 @@ export class TaskRun {
       this.host.emit(this.taskId, {
         type: "log",
         level: "info",
-        text: `agent ended its turn without finish_task${reasoningOnly ? " (reasoning only, no tool call)" : ""}; reminder ${idleTurns} of ${NUDGES.length}`,
+        text: worked
+          ? "agent ended its turn without finish_task after working; reminding it"
+          : `agent ended its turn without finish_task${reasoningOnly ? " (reasoning only, no tool call)" : ""}; reminder ${idleTurns} of ${NUDGES.length} in a row`,
       });
-      if (idleTurns === ESCALATE_IDLE_TURNS && this.turnToolCalls === 0 && this.canEscalate()) {
+      if (idleTurns === ESCALATE_IDLE_TURNS && this.canEscalate()) {
         ({ prompt, images } = await this.switchModel(conn, { prompt: "your turns ended without a tool call", escalate: true }));
         continue;
       }
-      prompt = reasoningOnly && idleTurns < NUDGES.length ? CONTINUE_PROMPT : nudge;
+      prompt = reasoningOnly && idleTurns > 0 && idleTurns < NUDGES.length ? CONTINUE_PROMPT : nudge;
     }
   }
 
@@ -440,13 +454,24 @@ export class TaskRun {
     if (!driver) return;
     const current = (await driver.url().catch(() => "")).trim();
     if (!BLANK_PAGE.test(current)) return;
-    if (!driver.open || !isUrlAllowed(lastUrl, parseAllowedDomains(spec.allowedDomains))) return;
+    if (!driver.open || !resumableUrl(lastUrl, (t) => this.redactor.redact(t))) return;
+    if (spec.allowedDomains?.length && !isUrlAllowed(lastUrl, parseAllowedDomains(spec.allowedDomains))) return;
     try {
       await driver.open(lastUrl);
       this.host.emit(this.taskId, { type: "log", level: "info", text: `browser: reopened ${this.redactor.redact(lastUrl).slice(0, 300)}, where the earlier run stopped` });
     } catch (err) {
       this.host.emit(this.taskId, { type: "log", level: "warn", text: `browser: could not reopen the earlier page: ${errorMessage(err)}` });
     }
+  }
+
+  /** A browser taken over from an earlier task may sit on a page this task's allowedDomains forbid: blank it before the agent sees it. */
+  private async leaveDisallowedPage(spec: Task["spec"]): Promise<void> {
+    const driver = this.env?.driver;
+    if (!driver || !spec.allowedDomains?.length) return;
+    const current = await driver.url().catch(() => "");
+    if (isUrlAllowed(current, parseAllowedDomains(spec.allowedDomains))) return;
+    await driver.open?.("about:blank").catch(() => undefined);
+    this.host.emit(this.taskId, { type: "log", level: "info", text: "browser: the earlier page is outside this task's allowedDomains; opened a blank page" });
   }
 
   /** Whether a stuck retry at a higher reasoning effort is available now. */
@@ -593,7 +618,7 @@ export class TaskRun {
         this.flushChunk();
         this.closeAgentMessage();
         const title = update.title || update.name || "tool";
-        this.turnToolCalls += 1;
+        if (!isFinishCall(update.title, update.name)) this.turnToolCalls += 1;
         this.toolInfo.set(update.toolCallId, { title, ...(update.kind ? { kind: update.kind } : {}), status: update.status ?? "pending" });
         this.host.emit(this.taskId, { type: "tool_call", id: update.toolCallId, title, ...(update.kind ? { kind: update.kind } : {}), status: update.status ?? "pending" });
         this.setActivity(title);
@@ -744,11 +769,22 @@ export class TaskRun {
     this.host.rpc.revoke(this.taskId);
     await this.vision?.close();
     await this.conn?.close().catch((err: unknown) => this.logger.debug("agent close failed", { error: errorMessage(err) }));
-    if (this.browserSession) this.host.browsers?.done(this.browserSession);
+    if (this.handover) {
+      // The launch failed after a parked browser was taken over: close it rather than leave it running untracked.
+      await this.handover.cleanup().catch((err: unknown) => this.logger.warn("browser cleanup failed", { error: errorMessage(err) }));
+      this.handover = undefined;
+    }
     const env = this.env;
     if (!env) return;
     const lastUrl = await this.readLastUrl(env);
-    if (lastUrl) this.host.store.writeRuntime(this.taskId, { ...this.host.store.readRuntime(this.taskId), lastUrl });
+    if (lastUrl) {
+      const keep = resumableUrl(lastUrl, (t) => this.redactor.redact(t));
+      const runtime = { ...this.host.store.readRuntime(this.taskId) };
+      if (keep) runtime.lastUrl = keep;
+      else delete runtime.lastUrl;
+      this.host.store.writeRuntime(this.taskId, runtime);
+      if (!keep) this.host.emit(this.taskId, { type: "log", level: "info", text: "browser: the last page's address carries credentials, so it is not kept for a continuation" });
+    }
     if (this.interrupted || !this.host.browsers) {
       await env.cleanup().catch((err: unknown) => this.logger.warn("browser cleanup failed", { error: errorMessage(err) }));
       return;

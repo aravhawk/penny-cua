@@ -1,3 +1,5 @@
+import { allowedDomainsError } from "../browser/domains.js";
+import { sanitizeProfileName } from "../browser/launch.js";
 import { resolveSecretRef } from "../config/load.js";
 import {
   EMPTY_USAGE,
@@ -37,6 +39,10 @@ interface Entry {
   task: Task;
   run?: TaskRun;
   recovery?: { unansweredQuestion?: string };
+}
+
+function profileOf(task: Task): string {
+  return sanitizeProfileName(task.spec.profile ?? "default");
 }
 
 /** The engine plus the lifecycle hooks the daemon needs. */
@@ -358,6 +364,12 @@ class TaskEngine implements PennyEngine {
   private validateSpec(spec: TaskSpec): void {
     if (typeof spec.prompt !== "string" || !spec.prompt.trim()) throw new InvalidInputError("prompt must not be empty");
     if (spec.prompt.length > MAX_PROMPT_CHARS) throw new InvalidInputError(`prompt is longer than ${MAX_PROMPT_CHARS} characters`);
+    if (spec.allowedDomains !== undefined) {
+      if (!Array.isArray(spec.allowedDomains)) throw new InvalidInputError("allowedDomains must be a list of host names");
+      // An allowlist that names no usable host must not quietly become "every site allowed".
+      const problem = allowedDomainsError(spec.allowedDomains);
+      if (problem) throw new InvalidInputError(problem);
+    }
     for (const key of ["maxSteps", "timeoutSec", "budgetUsd"] as const) {
       const value = spec[key];
       if (value !== undefined && !(typeof value === "number" && value > 0)) throw new InvalidInputError(`${key} must be a positive number`);
@@ -418,7 +430,11 @@ class TaskEngine implements PennyEngine {
     clearTimeout(this.pumpTimer);
     const maxConcurrent = this.deps.config.limits.maxConcurrent;
     const nowMs = this.now().getTime();
-    let running = [...this.entries.values()].filter((e) => e.run).length;
+    const active = [...this.entries.values()].filter((e) => e.run);
+    let running = active.length;
+    // A Chromium profile can be open in only one browser, so tasks on the same profile run one after another
+    // (a continuation then takes over the browser its source task parked).
+    const busyProfiles = new Set(active.map((e) => profileOf(e.task)));
     let nextWake = Infinity;
     const queued = [...this.entries.values()].filter((e) => e.task.status === "queued" && !e.run).sort((a, b) => a.task.createdAt.localeCompare(b.task.createdAt));
     for (const entry of queued) {
@@ -428,6 +444,9 @@ class TaskEngine implements PennyEngine {
         continue;
       }
       if (running >= maxConcurrent) break;
+      const profile = profileOf(entry.task);
+      if (busyProfiles.has(profile)) continue;
+      busyProfiles.add(profile);
       running += 1;
       this.launch(entry);
     }

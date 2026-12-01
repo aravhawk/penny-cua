@@ -1,10 +1,12 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHarness, FakeDriver, type Harness } from "../../tests/helpers/engine-harness.js";
 import { fakeBrowserMcpSpec } from "../../tests/helpers/fake-browser-mcp.js";
 import { configSchema } from "../config/schema.js";
 import { silentLogger } from "../util/logger.js";
 import type { BrowserEnvironment, BrowserFactory } from "./deps.js";
-import { BrowserParking } from "./parking.js";
+import { BrowserParking, resumableUrl } from "./parking.js";
 
 /**
  * Regression: a task continued with resumeFrom, or one whose ask_human sat unanswered for 30 minutes, came back
@@ -82,46 +84,36 @@ function env(): BrowserEnvironment & { cleanups: number; detaches: number } {
 }
 
 describe("BrowserParking", () => {
-  it("hands a parked browser over to the task that continues its session, without closing it", async () => {
+  it("hands a parked browser over, still open, to the task that continues the task it last ran", async () => {
     const parking = new BrowserParking(60_000, silentLogger);
     const a = env();
     await parking.park("default", { taskId: "task_a", session: "pc-task_a", env: a });
     expect(parking.parkedTask("default")).toBe("task_a");
-    expect(await parking.claim("default", "pc-task_a")).toBe(true);
-    expect(a).toMatchObject({ cleanups: 0, detaches: 1 });
+    expect(await parking.take("default", { session: "pc-task_a", taskId: "task_a" })).toBe(a);
+    expect(a).toMatchObject({ cleanups: 0, detaches: 0 });
     expect(parking.parkedTask("default")).toBeUndefined();
   });
 
-  it("closes a parked browser when another session needs its profile, and leaves other profiles alone", async () => {
+  it("closes a parked browser when another task needs its profile, and leaves other profiles alone", async () => {
     const parking = new BrowserParking(60_000, silentLogger);
     const a = env();
     const b = env();
     await parking.park("default", { taskId: "task_a", session: "pc-task_a", env: a });
     await parking.park("work", { taskId: "task_b", session: "pc-task_b", env: b });
-    expect(await parking.claim("default", "pc-task_c")).toBe(false);
+    expect(await parking.take("default")).toBeUndefined();
     expect(a).toMatchObject({ cleanups: 1, detaches: 0 });
     expect(b.cleanups).toBe(0);
     await parking.closeAll();
     expect(b.cleanups).toBe(1);
   });
 
-  it("tracks which sessions running tasks hold", async () => {
+  it("does not hand over a browser that a different continuation of the same task ran in since", async () => {
     const parking = new BrowserParking(60_000, silentLogger);
-    expect(parking.inUse("pc-task_a")).toBe(false);
-    await parking.claim("default", "pc-task_a");
-    expect(parking.inUse("pc-task_a")).toBe(true);
-    parking.done("pc-task_a");
-    expect(parking.inUse("pc-task_a")).toBe(false);
-  });
-
-  it("never closes a session a continuation on another profile took over", async () => {
-    const parking = new BrowserParking(60_000, silentLogger);
-    const a = env();
-    await parking.park("default", { taskId: "task_a", session: "pc-task_a", env: a });
-    expect(await parking.claim("work", "pc-task_a")).toBe(false);
-    expect(a).toMatchObject({ cleanups: 0, detaches: 1 });
-    await parking.closeAll();
-    expect(a.cleanups).toBe(0);
+    const b = env();
+    // B continued A (same session) and parked; C now continues A, not B.
+    await parking.park("default", { taskId: "task_b", session: "pc-task_a", env: b });
+    expect(await parking.take("default", { session: "pc-task_a", taskId: "task_a" })).toBeUndefined();
+    expect(b.cleanups).toBe(1);
   });
 
   it("closes a parked browser once browser.parkSec runs out, and at once when parking is off", async () => {
@@ -218,5 +210,160 @@ describe("browser while a question is parked", () => {
     expect(config.browser.parkSec).toBe(1_800);
     expect(configSchema.parse({ limits: { questionTimeoutSec: 86_400 }, browser: { parkSec: 0 } })).toMatchObject({ limits: { questionTimeoutSec: 86_400 }, browser: { parkSec: 0 } });
     expect(configSchema.safeParse({ browser: { parkSec: -1 } }).success).toBe(false);
+  });
+});
+
+/**
+ * A browser factory that models agent-browser sessions: a session's page lives on while its browser is open (a
+ * continuation that attaches to the session sees it), and closing the browser drops it.
+ */
+function sessionFactory(opts: { onLaunch?: (launch: Launch & { launchedAt: number }, pages: Map<string, string>) => void; failOn?: number } = {}) {
+  const pages = new Map<string, string>();
+  const launches: Array<Launch & { launchedAt: number }> = [];
+  const factory: BrowserFactory = async (ctx) => {
+    if (opts.failOn === launches.length) {
+      launches.push({ taskId: ctx.taskId, session: ctx.session, driver: new PageDriver(), cleanups: 0, detaches: 0, launchedAt: Date.now() });
+      throw new Error("browser launch failed");
+    }
+    const session = ctx.session ?? `pc-${ctx.taskId}`;
+    const driver = new (class extends PageDriver {
+      override async url(): Promise<string> {
+        this.urlReads += 1;
+        return pages.get(session) ?? "about:blank";
+      }
+      override async open(url: string): Promise<void> {
+        this.calls.push({ method: "open", args: [url] });
+        pages.set(session, url);
+      }
+    })();
+    const launch = { taskId: ctx.taskId, session: ctx.session, driver, cleanups: 0, detaches: 0, launchedAt: Date.now() };
+    launches.push(launch);
+    opts.onLaunch?.(launch, pages);
+    return {
+      driver,
+      mcpServers: [fakeBrowserMcpSpec()],
+      cleanup: async () => {
+        launch.cleanups += 1;
+        pages.delete(session);
+      },
+      detach: async () => void (launch.detaches += 1),
+    };
+  };
+  return { factory, launches, pages };
+}
+
+describe("browser ownership across continuations and profiles", () => {
+  it("a second continuation of a task gets that task's page back, not the page a sibling continuation left", async () => {
+    const checkout = "https://shop.example.test/checkout";
+    const { factory, launches } = sessionFactory({
+      onLaunch: (launch, pages) => {
+        const session = launch.session ?? "";
+        if (launches.length === 1) pages.set(session, shopUrl);
+        if (launches.length === 2) pages.set(session, checkout); // B navigates on from A's page
+      },
+    });
+    const h = harness({ script: { turns: [[finish("done")]] }, deps: { browserFactory: factory } });
+    const a = await h.run({ prompt: "Fill the cart" });
+    const b = await h.run({ prompt: "Go to checkout", resumeFrom: a.id });
+    expect(launches[0]).toMatchObject({ cleanups: 0, detaches: 1 });
+    const c = await h.run({ prompt: "Instead, change the cart", resumeFrom: a.id });
+    expect(c.status).toBe("succeeded");
+    expect(b.status).toBe("succeeded");
+    // B's browser (still on checkout) is closed instead of handed to C, and C reopens A's page.
+    expect(launches[1]).toMatchObject({ cleanups: 1, detaches: 0 });
+    expect(launches[2]?.driver.calls).toContainEqual({ method: "open", args: [shopUrl] });
+    expect(launches[2]?.driver.calls).not.toContainEqual({ method: "open", args: [checkout] });
+  });
+
+  it("runs tasks on one profile one at a time, so a continuation cannot take over a browser its source is still closing", async () => {
+    const { factory, launches } = sessionFactory({ onLaunch: (launch, pages) => void pages.set(launch.session ?? "", shopUrl) });
+    const h = harness({ config: { limits: { maxConcurrent: 3 } }, script: { turns: [[{ sleep: 1500 }, finish("done")]] }, deps: { browserFactory: factory } });
+    const a = await h.engine.startTask({ prompt: "First" });
+    await h.engine.waitTask(a.id, { until: "done", timeoutMs: 200 });
+    const c = await h.engine.startTask({ prompt: "Continue", resumeFrom: a.id });
+    const d = await h.engine.startTask({ prompt: "Other profile", profile: "work" });
+    const e = await h.engine.startTask({ prompt: "Unrelated, same profile" });
+    expect((await h.engine.getTask(c.id))?.status).toBe("queued");
+    expect((await h.engine.getTask(e.id))?.status).toBe("queued");
+    const doneA = await h.engine.waitTask(a.id, { timeoutMs: 30_000 });
+    const finished = new Map<string, number>();
+    for (const t of [c, d, e]) {
+      const done = await h.engine.waitTask(t.id, { timeoutMs: 30_000 });
+      expect(done.status).toBe("succeeded");
+      finished.set(t.id, Date.parse(done.finishedAt ?? ""));
+    }
+    const at = (id: string) => launches.find((l) => l.taskId === id)?.launchedAt ?? 0;
+    // A different profile runs alongside; the same profile waits for the task before it to finish and park.
+    expect(at(d.id)).toBeLessThan(Date.parse(doneA.finishedAt ?? ""));
+    expect(at(c.id)).toBeGreaterThanOrEqual(Date.parse(doneA.finishedAt ?? "") - 5);
+    const aLaunch = launches.find((l) => l.taskId === a.id);
+    expect(aLaunch).toMatchObject({ cleanups: 0, detaches: 1 });
+    expect(launches.find((l) => l.taskId === c.id)?.session).toBe(`pc-${a.id}`);
+    // Never two browsers on one profile: the unrelated default-profile task waited for the continuation too.
+    expect(at(e.id)).toBeGreaterThanOrEqual((finished.get(c.id) ?? 0) - 5);
+  });
+
+  it("closes a taken-over browser instead of leaking it when the continuation's launch fails", async () => {
+    const { factory, launches } = sessionFactory({ failOn: 1, onLaunch: (launch, pages) => void pages.set(launch.session ?? "", shopUrl) });
+    const h = harness({ script: { turns: [[finish("done")]] }, deps: { browserFactory: factory } });
+    const a = await h.run();
+    const b = await h.run({ resumeFrom: a.id });
+    expect(b.status).toBe("failed");
+    expect(b.error).toContain("browser launch failed");
+    expect(launches[0]).toMatchObject({ cleanups: 1, detaches: 0 });
+  });
+
+  it("takes over a browser whose page this task's allowedDomains forbid, and blanks it first", async () => {
+    const { factory, launches, pages } = sessionFactory({ onLaunch: (launch, p) => void (launches.length === 1 && p.set(launch.session ?? "", shopUrl)) });
+    const h = harness({ script: { turns: [[finish("done")]] }, deps: { browserFactory: factory } });
+    const a = await h.run();
+    const b = await h.run({ resumeFrom: a.id, allowedDomains: ["bank.example.test"] });
+    expect(b.status).toBe("succeeded");
+    expect(launches[1]?.driver.calls).toContainEqual({ method: "open", args: ["about:blank"] });
+    expect(pages.get(`pc-${a.id}`)).toBe("about:blank");
+  });
+});
+
+describe("the page kept for a continuation", () => {
+  // Synthetic, assembled at runtime; nothing here is a real credential.
+  const fakeToken = ["placeholder", "value", "0000"].join("-");
+
+  it("keeps plain page addresses", () => {
+    const redact = (t: string) => t;
+    for (const url of [shopUrl, "https://shop.example.test/orders/123e4567-e89b-12d3-a456-426614174000", "https://shop.example.test/search?q=shoes&page=2#reviews"]) expect(resumableUrl(url, redact), url).toBe(url);
+  });
+
+  it("drops addresses that carry credentials or a registered secret", () => {
+    const redact = (t: string) => t.replaceAll("hunter-placeholder", "[REDACTED]");
+    for (const url of [
+      `https://shop.example.test/verify?token=${fakeToken}`,
+      `https://shop.example.test/cb#access_token=${fakeToken}`,
+      `https://shop.example.test/auth/callback?code=${fakeToken}&state=x`,
+      `https://user:${fakeToken}@shop.example.test/`,
+      `https://shop.example.test/magic/${"a1".repeat(20)}`,
+      "https://shop.example.test/p?x=hunter-placeholder",
+      "https://shop.example.test/hunter%2Dplaceholder",
+      "file:///tmp/x",
+      "javascript:void(0)",
+    ]) expect(resumableUrl(url, redact), url).toBeUndefined();
+  });
+
+  it("is not saved, and not reopened, when the last page's address carries credentials", async () => {
+    const magic = `https://shop.example.test/verify?token=${fakeToken}`;
+    const { factory, launches } = recordingFactory(() => (launches.length === 0 ? magic : "about:blank"));
+    const h = harness({ config: { browser: { parkSec: 0 } }, script: { turns: [[finish("done")]] }, deps: { browserFactory: factory } });
+    const a = await h.run();
+    const runtime = readFileSync(join(h.home, "tasks", a.id, "session.json"), "utf8");
+    expect(runtime).not.toContain(fakeToken);
+    expect(JSON.parse(runtime)).not.toHaveProperty("lastUrl");
+    await h.run({ resumeFrom: a.id });
+    expect(launches[1]?.driver.calls.some((c) => c.method === "open")).toBe(false);
+  });
+
+  it("is not saved when it contains a vault value", async () => {
+    const { factory } = recordingFactory(() => "https://shop.example.test/p?x=s3cr3t-pass-123");
+    const h = harness({ config: { browser: { parkSec: 0 } }, script: { turns: [[finish("done")]] }, deps: { browserFactory: factory } });
+    const a = await h.run();
+    expect(readFileSync(join(h.home, "tasks", a.id, "session.json"), "utf8")).not.toContain("s3cr3t-pass-123");
   });
 });
