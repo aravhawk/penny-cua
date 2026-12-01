@@ -23,7 +23,7 @@ const MIME_BY_EXT: Record<string, string> = {
 };
 
 /** Phrases that send the human to the browser itself; meaningless when it runs headless on another machine. */
-const POINTS_AT_BROWSER = /\b(?:browser|chrome|chromium)\s+(?:window|tab)\b|\b(?:in|on|from|using|into)\s+(?:this|the|that)\s+(?:browser|window|tab)\b|\bthis\s+window\b/i;
+const POINTS_AT_BROWSER = /\b(?:browser|chrome|chromium)\s+(?:window|tab)\b|\b(?:in|on|from|using|into)\s+(?:this|the|that)\s+(?:browser|window|tab)\b|\bthis\s+window\b|\b(?:in|on|from|using|into|to|switch\s+to)\s+(?:the\s+|this\s+|that\s+)?(?:current|active|open|same|other|new|opened|first|second|last)\s+(?:browser\s+)?(?:tab|window)\b|\b(?:this|that|current|active)\s+tab\b/i;
 
 /** Whether a question asks the human to act in the browser window (only possible when the browser is headed). */
 export function pointsAtBrowser(prompt: string): boolean {

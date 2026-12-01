@@ -106,6 +106,15 @@ describe("allowedDomains from the daemon to the browser proxy", () => {
     }
   });
 
+  it("treats a whitespace-only allowlist value as allowing no site, not as no allowlist", async () => {
+    expect(allowedDomainsFromEnv("  ")).toEqual([]);
+    expect(allowedDomainsFromEnv("\n")).toEqual([]);
+    const up = fakeUpstream();
+    const handle = createCallHandler({ redact: async (t) => t, allowedDomains: allowedDomainsFromEnv("  ") ?? [] }, up.call);
+    expect((await handle("agent_browser_open", { url: "https://shop.example.test/" })).isError).toBe(true);
+    expect(up.state.ran).toEqual([]);
+  });
+
   it("encodes no allowlist as unset, and fails closed on anything unreadable", () => {
     expect(allowedDomainsToEnv(undefined)).toBe("");
     expect(allowedDomainsToEnv([])).toBe("");

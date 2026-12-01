@@ -765,6 +765,68 @@ describe("the page kept for a continuation", () => {
     }
   }
 
+  {
+    // Synthetic values: deadbeefUuid is a valid v4 UUID whose groups happen to read as words; md5Fixture21 is the
+    // unpadded standard Base64 of MD5('fixture-21') ("ldtVC1X/fzjgdcDupYPzJA"), whose only Base64 symbol is "/";
+    // dashboardUuid is a made-up v4 UUID; "red+shoes" stands in for a registered vault value.
+    const deadbeefUuid = "deadbeef-cafe-4000-8000-deadbeefcafe";
+    const md5Fixture21 = createHash("md5").update("fixture-21").digest("base64").replace(/=+$/, "");
+    const dashboardUuid = "123e4567-e89b-42d3-a456-426614174000";
+    const base = "https://shop.example.test";
+    for (const [label, path] of [
+      ["a UUID bearer whose groups read as words on /share/", `/share/${deadbeefUuid}`],
+      ["an unpadded Base64 key split only by its own /", `/files/${md5Fixture21}`],
+      ["an unpadded slashed Base64 key without +", "/files/jBxKzZ/JKa3ay7/R6CSC5w"],
+      ["a public-dashboards route", `/public-dashboards/${dashboardUuid}`],
+      ["a #/public_dashboard/ hash route", `/app#/public_dashboard/${dashboardUuid}`],
+      ["a publicdashboard route", `/publicdashboard/${dashboardUuid}`],
+    ] as const) {
+      it(`drops ${label}`, () => {
+        expect(md5Fixture21).toBe("ldtVC1X/fzjgdcDupYPzJA");
+        expect(resumableUrl(base + path, (t) => t)).toBeUndefined();
+      });
+    }
+
+    it("keeps an ordinary public record", () => {
+      const url = `${base}/public/records/3f2c1a7e-9b4d-4c6e-8a1f-2d3e4f5a6b7c`;
+      expect(resumableUrl(url, (t) => t)).toBe(url);
+    });
+
+    it("keeps ordinary multi-segment record paths and readable + paths", () => {
+      for (const path of ["/orders/12345/items/678", "/repos/acme/widgets/commit/abc123def", "/files/a1b2c3/d4e5f6", "/search/red+shoes", "/tags/c++", `/public/dashboard-docs`, `/orders/${dashboardUuid}`]) {
+        expect(resumableUrl(base + path, (t) => t), path).toBe(base + path);
+      }
+    });
+
+    it("drops a path that holds a registered value with a literal +, however it is percent-encoded", () => {
+      const redact = (t: string) => t.replaceAll("red+shoes", "[REDACTED]");
+      expect(resumableUrl("https://fixture.test/catalog/%72ed+shoes", redact)).toBeUndefined();
+      expect(resumableUrl("https://fixture.test/catalog/red%2Bshoes", redact)).toBeUndefined();
+    });
+
+    for (const [label, path, needle, secret] of [
+      ["a word-like UUID bearer on /share/", `/share/${deadbeefUuid}`, deadbeefUuid, undefined],
+      ["an unpadded Base64 key split by its own /", `/files/${md5Fixture21}`, "fzjgdcDupYPzJA", undefined],
+      ["a public-dashboards bearer", `/public-dashboards/${dashboardUuid}`, dashboardUuid, undefined],
+      ["a registered value with a literal + in the path", "/catalog/%72ed+shoes", "ed+shoes", "red+shoes"],
+    ] as const) {
+      it(`does not save, reopen or log ${label}`, async () => {
+        const url = base + path;
+        const { factory, launches } = recordingFactory(() => (launches.length === 0 ? url : "about:blank"));
+        const h = harness({ config: { browser: { parkSec: 0 } }, script: { turns: [[finish("done")]] }, deps: { browserFactory: factory } });
+        if (secret) h.redactor.add(secret);
+        const a = await h.run();
+        const runtime = readFileSync(join(h.home, "tasks", a.id, "session.json"), "utf8");
+        expect(runtime).not.toContain(needle);
+        expect(JSON.parse(runtime)).not.toHaveProperty("lastUrl");
+        const b = await h.run({ resumeFrom: a.id });
+        expect(b.status).toBe("succeeded");
+        expect(launches[1]?.driver.calls.some((c) => c.method === "open")).toBe(false);
+        for (const id of [a.id, b.id]) expect(readFileSync(join(h.home, "tasks", id, "events.jsonl"), "utf8")).not.toContain(needle);
+      });
+    }
+  }
+
   it("does not save, reopen or log a share link whose fragment is a padded Base64 key", async () => {
     const key = createHash("sha256").update("test").digest("base64");
     const share = `https://shop.example.test/share#${key}`;

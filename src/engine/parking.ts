@@ -238,9 +238,11 @@ function decode(text: string): string | undefined {
 
 /** Path words that put the next segments' bearer id or key in the URL (`/share/<id>`, `#/s/<key>`). */
 /** Share words that may appear inside a compound segment (`share-link`, `shared_links`, `publicLink`), plural or not. */
-const SHARE_PARTS = new Set(["share", "shared", "sharing", "link", "shortlink", "sharelink", "publiclink"]);
-/** Short or generic share words that count only as a whole segment (`/s/<id>`, `/l/<id>`, `/public/dashboard/<id>`). */
-const SHARE_WHOLE = new Set(["s", "l", "public"]);
+const SHARE_PARTS = new Set(["share", "shared", "sharing", "link", "shortlink", "sharelink", "publiclink", "publicdashboard"]);
+/** Short share words that count only as a whole segment (`/s/<id>`, `/l/<id>`). */
+const SHARE_WHOLE = new Set(["s", "l"]);
+/** Words that make a share route when they follow a `public` segment (`/public/dashboard/<id>`); `/public/records/<id>` is not one. */
+const PUBLIC_SHARE = new Set(["dashboard", "link", "share", "shared", "embed"]);
 
 /** Decode a path segment. Unlike a query, a path keeps `+` as `+`, so a Base64 key's `+` is not read as a space. */
 function decodePath(raw: string): string | undefined {
@@ -251,21 +253,53 @@ function decodePath(raw: string): string | undefined {
   }
 }
 
-/** True when a path segment names a share route (see {@link SHARE_PARTS} and {@link SHARE_WHOLE}). */
-function shareWord(raw: string): boolean {
-  const segment = decodePath(raw) ?? "";
-  const parts = segment
+/** A segment's words, lowercased and without a plural `s` (`public-dashboards` -> `public`, `dashboard`). */
+function segmentWords(raw: string): string[] {
+  return (decodePath(raw) ?? "")
     .split(/[-_.~]+|(?<=[a-z0-9])(?=[A-Z])/)
     .map((part) => part.toLowerCase().replace(/s$/, ""))
     .filter(Boolean);
-  const joined = parts.join("");
-  return SHARE_WHOLE.has(segment.toLowerCase()) || SHARE_PARTS.has(joined) || parts.some((part) => SHARE_PARTS.has(part));
 }
 
-/** A segment after a share word: readable words only, so a key, a UUID bearer id or a slashed Base64 piece is not. */
+/** True when a path segment names a share route (see {@link SHARE_PARTS} and {@link SHARE_WHOLE}). */
+function shareWord(raw: string): boolean {
+  const parts = segmentWords(raw);
+  return SHARE_WHOLE.has((decodePath(raw) ?? "").toLowerCase()) || SHARE_PARTS.has(parts.join("")) || parts.some((part) => SHARE_PARTS.has(part));
+}
+
+/** Index of the segment that starts a share route (its items follow it), or -1: a share word, or `public` + `dashboard`. */
+function shareIndex(segments: readonly string[]): number {
+  for (let i = 0; i < segments.length; i++) {
+    const raw = segments[i] ?? "";
+    if (shareWord(raw)) return i;
+    if ((decodePath(raw) ?? "").toLowerCase() === "public" && PUBLIC_SHARE.has(segmentWords(segments[i + 1] ?? "").join(""))) return i + 1;
+  }
+  return -1;
+}
+
+/** A segment after a share word: readable words only, never a UUID, so a key, a bearer id or a slashed Base64 piece is not. */
 function sharedItemOk(raw: string): boolean {
   const segment = decodePath(raw);
-  return segment !== undefined && !segment.includes("+") && readable(segment);
+  return segment !== undefined && !segment.includes("+") && !UUID.test(segment) && readable(segment);
+}
+
+/**
+ * True when adjacent unreadable segments (not UUIDs, not numbers) add up to a key that its own `/` split: an
+ * unpadded Base64 key with `/` (`ldtVC1X/fzjgdcDupYPzJA`) is two short pieces, neither key-like alone.
+ */
+function slashedKey(segments: readonly string[]): boolean {
+  let run: string[] = [];
+  const check = (): boolean => run.length >= 2 && run.join("").length >= 16 && keyLike(run.join("/"));
+  for (const raw of segments) {
+    const segment = decodePath(raw) ?? "";
+    if (segment && !UUID.test(segment) && !readable(segment)) {
+      run.push(segment);
+      continue;
+    }
+    if (check()) return true;
+    run = [];
+  }
+  return check();
 }
 
 /**
@@ -286,7 +320,10 @@ function pathOk(path: string, redact: (text: string) => string, inShare = false)
     if (segment === undefined) return false;
     if (segment.includes("+") && !segment.split("+").filter(Boolean).every((piece) => readable(piece))) return false;
   }
-  const share = inShare ? -1 : segments.findIndex(shareWord);
+  if (slashedKey(segments)) return false;
+  const whole = decodePath(path);
+  if (whole === undefined || redact(whole) !== whole) return false;
+  const share = inShare ? -1 : shareIndex(segments);
   if (inShare || share >= 0) {
     const rest = segments.slice(share + 1).filter(Boolean);
     if (!rest.every(sharedItemOk)) return false;
@@ -296,19 +333,23 @@ function pathOk(path: string, redact: (text: string) => string, inShare = false)
 
 /** True when the URL path is a share route, so a hash route under it carries the shared item (`/share/#/<id>`). */
 function sharePath(path: string): boolean {
-  return path.split("/").some(shareWord);
+  return shareIndex(path.split("/")) >= 0;
 }
 
 /** A path or client-side route segment that may be stored: readable or a short id, never a key, credential route or secret. */
 function segmentOk(raw: string, redact: (text: string) => string): boolean {
-  const segment = decode(raw);
+  // Path decoding: a literal `+` stays `+`, so a registered value with a `+` is still recognised.
+  const segment = decodePath(raw);
   if (segment === undefined) return false;
   if (!segment) return true;
   // A matrix parameter (`;jsessionid=...`) is a credential carrier like a query parameter: drop the URL.
   if (segment.includes(";") || raw.includes(";") || segment.includes("@")) return false;
   if (credentialSegment(segment) || redact(segment) !== segment) return false;
+  // `+` between readable words (`red+shoes`, already checked by pathOk) separates them; anywhere else it is Base64.
+  const words = segment.includes("+") && segment.split("+").filter(Boolean).every((piece) => readable(piece)) ? segment.replace(/\+/g, " ") : segment;
+  if (credentialSegment(words)) return false;
   // A UUID names a record (`/orders/<uuid>`); anything else key-like, padded or not, is a credential.
-  return UUID.test(segment) || (!tokenLike(raw) && !keyLike(segment));
+  return UUID.test(segment) || (!tokenLike(raw) && !keyLike(words));
 }
 
 /** Query or fragment parameters that may be stored. `strict` (fragments) also limits names and values to plain characters. */

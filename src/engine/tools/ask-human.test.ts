@@ -50,6 +50,17 @@ describe("ask_human wording when the browser is headless", () => {
     expect(asked[0]?.prompt).toBe(WINDOW_PROMPT);
   });
 
+  it("refuses headless questions that send the human to the current, active or other tab", async () => {
+    const { asked, call } = askHuman({ headless: true });
+    for (const prompt of ["Please complete the CAPTCHA in the current tab and select Done.", "Click Allow in this tab, then answer done", "Switch to the other tab and approve the login", "Approve it in the active window"]) {
+      const res = await call({ kind: "approval", prompt });
+      expect(res.isError, prompt).toBe(true);
+      expect(res.text, prompt).toMatch(/Not asked: the browser runs headless/);
+    }
+    expect(asked).toHaveLength(0);
+    for (const prompt of ["Which tab of the spreadsheet should I use?", "Open the link in your browser and paste the code"]) expect(pointsAtBrowser(prompt), prompt).toBe(false);
+  });
+
   it("recognizes prompts that send the human to the browser window", () => {
     for (const p of [WINDOW_PROMPT, "Solve the captcha in the browser window", "Click Allow in the browser tab", "Log in on this window", "Finish checkout in the browser"]) expect(pointsAtBrowser(p), p).toBe(true);
     for (const p of ["Tap Yes on your phone", "What is the order number?", "Open the link in your browser and paste the code", "Approve the payment in the Link app"]) expect(pointsAtBrowser(p), p).toBe(false);

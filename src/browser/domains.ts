@@ -51,7 +51,9 @@ export function allowedDomainsToEnv(raw: readonly string[] | undefined): string 
 
 /** Read {@link allowedDomainsToEnv}'s value: undefined for no allowlist; anything unreadable allows no site. */
 export function allowedDomainsFromEnv(value: string | undefined): string[] | undefined {
-  if (!value?.trim()) return undefined;
+  // Only an absent or empty value means no allowlist (what allowedDomainsToEnv writes for none); anything else that
+  // is not a JSON list of hosts, whitespace included, allows no site.
+  if (value === undefined || value === "") return undefined;
   try {
     const parsed: unknown = JSON.parse(value);
     if (Array.isArray(parsed) && parsed.every((h): h is string => typeof h === "string")) return parsed;
