@@ -1,4 +1,6 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import type { BrowserDriver } from "../types.js";
+import { PennyError } from "../util/errors.js";
 import { pageUrl, type UpstreamCall } from "./batch.js";
 
 const HOSTNAME = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
@@ -267,4 +269,48 @@ export class NavigationGuard {
     await this.call("agent_browser_open", { url: "about:blank" }).catch(() => undefined);
     return `${this.refusal(url)} The browser was sent to a blank page; its output was withheld.`;
   }
+}
+
+/** Thrown instead of an image when a daemon-side screenshot cannot be shown to be of a page inside allowedDomains. */
+export class ScreenshotWithheldError extends PennyError {
+  constructor(url: string) {
+    super(`screenshot withheld: ${describeTarget(url)} is outside this task's allowedDomains (or its address could not be read)`, "page_not_allowed", 403);
+  }
+}
+
+/**
+ * `driver` with its screenshots held to the task's allowedDomains. Daemon-side captures (question screenshots,
+ * take_screenshot_artifact, escalation and vision looks) use the driver directly, outside the proxy's guard, and a
+ * page can move off the list between the agent's last proxied call and the capture (a redirect while a question
+ * waits). The page's address is read before and after the capture; unless both are on the list, the image is
+ * discarded and ScreenshotWithheldError thrown, so it is neither saved nor sent to a model. Every other call is
+ * passed through unchanged. Without an allowlist the driver is returned as is.
+ */
+export function guardScreenshots(driver: BrowserDriver, allowedDomains: readonly string[] | undefined): BrowserDriver {
+  if (!allowedDomains?.length) return driver;
+  const domains = parseAllowedDomains(allowedDomains);
+  const check = async (): Promise<void> => {
+    const url = await driver.url().catch(() => "");
+    if (!isUrlAllowed(url, domains)) throw new ScreenshotWithheldError(url);
+  };
+  const guarded: BrowserDriver = {
+    fill: (selector, text) => driver.fill(selector, text),
+    type: (selector, text) => driver.type(selector, text),
+    press: (key) => driver.press(key),
+    click: (selector) => driver.click(selector),
+    snapshot: (opts) => driver.snapshot(opts),
+    url: () => driver.url(),
+    title: () => driver.title(),
+    evalJs: (script) => driver.evalJs(script),
+    getText: (selector) => driver.getText(selector),
+    async screenshot(opts) {
+      await check();
+      const png = await driver.screenshot(opts);
+      await check();
+      return png;
+    },
+  };
+  const open = driver.open?.bind(driver);
+  if (open) guarded.open = (url) => open(url);
+  return guarded;
 }

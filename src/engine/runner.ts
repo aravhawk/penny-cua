@@ -6,6 +6,7 @@ import {
   EMPTY_USAGE,
   type Answer,
   type ArtifactRef,
+  type BrowserDriver,
   type NewQuestion,
   type Redactor,
   type RunnerContext,
@@ -20,7 +21,7 @@ import { errorMessage } from "../util/errors.js";
 import type { Logger } from "../util/logger.js";
 import { AcpConnection, AgentProcessError } from "./acp/client.js";
 import { VisionHelper } from "../vision/helper.js";
-import { isUrlAllowed, parseAllowedDomains } from "../browser/domains.js";
+import { guardScreenshots, isUrlAllowed, parseAllowedDomains } from "../browser/domains.js";
 import { sanitizeProfileName } from "../browser/launch.js";
 import { resolveAgentConfig } from "./acp/presets.js";
 import { UsageMeter } from "./acp/usage.js";
@@ -184,6 +185,8 @@ export class TaskRun {
   private profile = "default";
   private browserSession = "";
   private keepAliveTimer: NodeJS.Timeout | undefined;
+  /** The driver for daemon-side captures and tools: screenshots held to the task's allowedDomains. */
+  private captureDriver: BrowserDriver | undefined;
 
   constructor(
     private readonly host: RunHost,
@@ -242,7 +245,7 @@ export class TaskRun {
   }
 
   async captureScreenshot(): Promise<string | undefined> {
-    const driver = this.env?.driver;
+    const driver = this.captureDriver;
     if (!driver) return undefined;
     const png = await driver.screenshot();
     return (await this.saveArtifact({ name: "question.png", kind: "screenshot", mime: "image/png", data: png })).id;
@@ -325,6 +328,7 @@ export class TaskRun {
       throw err;
     }
     this.env = env;
+    this.captureDriver = guardScreenshots(env.driver, task.spec.allowedDomains);
     if (handover) {
       await handover.detach?.().catch((err: unknown) => this.logger.debug("parked browser detach failed", { error: errorMessage(err) }));
       log("info", "browser: continuing in the browser the earlier task left open");
@@ -557,7 +561,7 @@ export class TaskRun {
     const images: Buffer[] = [];
     try {
       if (this.env && this.config.vision.enabled) {
-        images.push(await this.env.driver.screenshot({ annotate: true }));
+        images.push(await (this.captureDriver ?? this.env.driver).screenshot({ annotate: true }));
         this.applyUsage(this.meter.visionCall(0));
       }
     } catch (err) {
@@ -579,7 +583,7 @@ export class TaskRun {
       return { capture: true };
     }
     try {
-      const png = await this.env.driver.screenshot({ annotate: true });
+      const png = await (this.captureDriver ?? this.env.driver).screenshot({ annotate: true });
       this.vision ??= new VisionHelper({
         agent: resolveAgentConfig(this.config, cfg.agent),
         model: cfg.model,
@@ -906,7 +910,7 @@ export class TaskRun {
       taskId: this.taskId,
       config: this.config,
       vault: deps.vault,
-      browser: env.driver,
+      browser: this.captureDriver ?? env.driver,
       redactor: this.redactor,
       ...(env.headless !== undefined ? { headless: env.headless } : {}),
       ask: (question: NewQuestion, opts?: { signal?: AbortSignal }): Promise<Answer> => hitl.ask(this.taskId, question, opts),

@@ -482,7 +482,7 @@ describe("the page kept for a continuation", () => {
 
   it("keeps plain page addresses", () => {
     const redact = (t: string) => t;
-    for (const url of [shopUrl, "https://shop.example.test/orders/123e4567-e89b-12d3-a456-426614174000", "https://shop.example.test/search?q=shoes&page=2#reviews", "https://shop.example.test/app#/cart/items", "https://shop.example.test/blog/authors"]) expect(resumableUrl(url, redact), url).toBe(url);
+    for (const url of [shopUrl, "https://shop.example.test/orders/123e4567-e89b-12d3-a456-426614174000", "https://shop.example.test/search?q=shoes&page=2#reviews", "https://shop.example.test/app#/cart/items", "https://shop.example.test/blog/authors", "https://shop.example.test/docs#section-2", "https://shop.example.test/docs#Getting_Started"]) expect(resumableUrl(url, redact), url).toBe(url);
   });
 
   it("drops addresses that carry credentials or a registered secret", () => {
@@ -523,6 +523,11 @@ describe("the page kept for a continuation", () => {
       "https://shop.example.test/emaillogin/abc",
       "https://shop.example.test/VERIFYEMAIL/abc",
       "https://shop.example.test/app#/acceptinvite/123e4567-e89b-12d3-a456-426614174000",
+      // A share link's decryption key as a bare fragment, or as a valueless parameter.
+      `https://shop.example.test/share#${"a1".repeat(22)}`,
+      `https://shop.example.test/share#${"a1".repeat(22)}&view=1`,
+      `https://shop.example.test/share?${"a1".repeat(22)}`,
+      "https://shop.example.test/share#Zk9-xQ2_mP7vL1aB3cD5eF",
       // A session id as a matrix parameter in the path.
       "https://shop.example.test/a;jsessionid=ABC123",
       "https://shop.example.test/cart;sid=1/items",
@@ -541,6 +546,21 @@ describe("the page kept for a continuation", () => {
     expect(JSON.parse(runtime)).not.toHaveProperty("lastUrl");
     await h.run({ resumeFrom: a.id });
     expect(launches[1]?.driver.calls.some((c) => c.method === "open")).toBe(false);
+  });
+
+  it("does not save or reopen a share link whose key is a bare fragment, nor name it in a reopen event", async () => {
+    const key = "a1".repeat(22);
+    const share = `https://shop.example.test/share#${key}`;
+    const { factory, launches } = recordingFactory(() => (launches.length === 0 ? share : "about:blank"));
+    const h = harness({ config: { browser: { parkSec: 0 } }, script: { turns: [[finish("done")]] }, deps: { browserFactory: factory } });
+    const a = await h.run();
+    const runtime = readFileSync(join(h.home, "tasks", a.id, "session.json"), "utf8");
+    expect(runtime).not.toContain(key);
+    expect(JSON.parse(runtime)).not.toHaveProperty("lastUrl");
+    const b = await h.run({ resumeFrom: a.id });
+    expect(b.status).toBe("succeeded");
+    expect(launches[1]?.driver.calls.some((c) => c.method === "open")).toBe(false);
+    for (const id of [a.id, b.id]) expect(readFileSync(join(h.home, "tasks", id, "events.jsonl"), "utf8")).not.toContain(key);
   });
 
   it("is not saved when it contains a vault value", async () => {

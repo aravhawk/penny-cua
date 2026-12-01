@@ -208,8 +208,18 @@ export function resumableUrl(url: string, redact: (text: string) => string): str
   const fragment = parsed.hash.replace(/^#/, "");
   const routed = /^!?\//.test(fragment);
   const [fragmentPath = "", fragmentQuery = ""] = routed ? fragment.replace(/^!/, "").split(/\?(.*)/s) : ["", fragment];
+  // A bare fragment that is not a route is either a page anchor (`#reviews`, `#section-2`) or a value of its own,
+  // such as a share link's decryption key: keep only a short, plain anchor.
+  if (!routed && fragment && !fragment.includes("=")) {
+    const anchor = decode(fragment);
+    // Words joined by - or _, with at most a short trailing number (`reviews`, `section-2`, `Getting_Started`).
+    const plain = anchor !== undefined && anchor.length <= 48 && /^[A-Za-z]+(?:[-_][A-Za-z]+)*(?:[-_]?\d{1,4})?$/.test(anchor);
+    if (!plain || credentialSegment(anchor) || redact(anchor) !== anchor) return undefined;
+  }
   for (const params of [parsed.searchParams, new URLSearchParams(fragmentQuery)]) {
     for (const [name, value] of params) {
+      // A parameter with no value can be a bare value itself (`?<key>`, `#<key>&x=1`): judge its name as a value too.
+      if (tokenLike(name) || UUID.test(name) || name.includes("@")) return undefined;
       if (CREDENTIAL_PARAM.test(name) || tokenLike(value) || UUID.test(value) || value.includes("@") || redact(value) !== value || redact(name) !== name) return undefined;
     }
   }
