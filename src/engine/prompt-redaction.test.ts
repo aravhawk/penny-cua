@@ -139,6 +139,40 @@ describe("prompt redaction", () => {
       expect(readFileSync(join(dir, "events.jsonl"), "utf8")).not.toContain(value);
     };
 
+    for (const [label, echo] of [
+      ["an adjacent value alone", () => EMAIL],
+      ["a value containing the text between markers", () => named],
+    ] as const) {
+      it(`keeps ${label} redacted after a cold start that repairs an interrupted prompt update`, async () => {
+        const value = echo();
+        const h = createHarness({
+          script: { turns: [[{ sleep: 800 }, { say: `Done: ${value}` }, { call: "penny.finish_task", args: { outcome: "success", summary: `Used ${value}`, data: { value } } }]] },
+        });
+        harnesses.push(h);
+        const redactor = new SecretRedactor();
+        for (const v of [member, EMAIL, named]) redactor.add(v);
+        const prompt = `Use ${member}${EMAIL} and ${named} ${member} now`;
+        new TaskStore(join(h.home, "tasks"), redactor).save({ id: "task_cold", spec: { prompt }, status: "queued", agent: "mock", createdAt: new Date().toISOString(), usage: { ...EMPTY_USAGE } });
+        const dir = join(h.home, "tasks", "task_cold");
+        // A steering message was being added: execution.json got the new prompt, the daemon stopped before task.json.
+        const sidecar = JSON.parse(readFileSync(join(dir, "execution.json"), "utf8")) as { prompt: string; public: string; secrets: string[] };
+        expect(sidecar.secrets).toEqual(expect.arrayContaining([member, EMAIL, named]));
+        const suffix = "\n\nAdditional instruction: weekly";
+        writeFileSync(join(dir, "execution.json"), JSON.stringify({ ...sidecar, prompt: sidecar.prompt + suffix, public: sidecar.public + suffix }), { mode: 0o600 });
+
+        await h.engine.start();
+        // The repair kept the recorded values instead of wiping them with a redactor that did not know them yet.
+        const repaired = JSON.parse(readFileSync(join(dir, "execution.json"), "utf8")) as { secrets: string[] };
+        expect(repaired.secrets).toEqual(expect.arrayContaining([member, EMAIL, named]));
+        expect(readFileSync(join(dir, "task.json"), "utf8")).toContain("Additional instruction: weekly");
+
+        expect((await h.engine.waitTask("task_cold", { timeoutMs: 30_000 })).status).toBe("succeeded");
+        expect(h.mockLog().some((e) => e.type === "prompt" && String(e["text"]).includes(prompt + suffix))).toBe(true);
+        await expectNowhere(h, dir, value);
+        expect(JSON.stringify(await h.engine.getTask("task_cold"))).not.toMatch(/placeholder22|member-77/);
+      });
+    }
+
     it("keeps one of two adjacent masked values redacted when the agent echoes it alone", async () => {
       const { h, dir } = await coldRun(`Sign up ${member}${EMAIL} now`, [member, EMAIL], EMAIL);
       await expectNowhere(h, dir, EMAIL);

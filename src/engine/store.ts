@@ -115,7 +115,9 @@ export class TaskStore {
     // The exact registered values the prompt holds go with it, so a restarted daemon (whose redactor starts empty)
     // can register them before anything the agent says reaches a public field; they cannot be recovered from the
     // redacted text when two are adjacent or one contains the text between markers.
-    const secrets = keep ? (this.redactor.matches?.(executionPrompt) ?? []) : [];
+    // Values already recorded and still in the prompt are kept even if this redactor does not know them (yet).
+    const recorded = keep && existsSync(execution) ? this.recordedSecrets(execution).filter((v) => executionPrompt.includes(v)) : [];
+    const secrets = keep ? [...new Set([...(this.redactor.matches?.(executionPrompt) ?? []), ...recorded])] : [];
     if (keep) writeJsonFile(execution, { prompt: executionPrompt, public: stored.spec.prompt, task: publicTask, secrets });
     writeJsonFile(join(dir, "task.json"), publicTask);
     if (!keep) rmSync(execution, { force: true });
@@ -150,7 +152,16 @@ export class TaskStore {
 
   /** The registered values recorded with a task's private prompt (engine start only), to register again before it runs. */
   executionSecrets(id: string): string[] {
-    const secrets = readJsonFile<{ secrets?: unknown }>(join(this.taskDir(id), EXECUTION_FILE), {}).secrets;
+    return this.recordedSecrets(join(this.taskDir(id), EXECUTION_FILE));
+  }
+
+  private recordedSecrets(file: string): string[] {
+    let secrets: unknown;
+    try {
+      secrets = readJsonFile<{ secrets?: unknown }>(file, {}).secrets;
+    } catch {
+      return [];
+    }
     return Array.isArray(secrets) ? secrets.filter((s): s is string => typeof s === "string") : [];
   }
 
@@ -169,6 +180,9 @@ export class TaskStore {
       return undefined;
     }
     if (typeof record.public === "string" && record.public !== task.spec.prompt) {
+      // Register the recorded values before the repair save: a fresh daemon's redactor does not know them yet, and
+      // the save redacts task.json and records the sidecar's values from what this redactor matches.
+      for (const value of this.recordedSecrets(file)) this.redactor.add(value);
       task.spec = { ...task.spec, prompt: record.public };
       this.save(task, record.prompt);
     }
