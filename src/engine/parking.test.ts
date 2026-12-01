@@ -497,6 +497,13 @@ describe("the page kept for a continuation", () => {
       "https://shop.example.test/p?utm_source=newsletter&utm_campaign=spring_sale",
       "https://shop.example.test/search?q=running+shoes&sort=price_low_to_high",
       "https://shop.example.test/search?q=best+running+shoes+for+trail+days",
+      "https://shop.example.test/app#/cart/items",
+      "https://shop.example.test/app#!/cart/items?page=2",
+      "https://shop.example.test/app#tab=reviews",
+      "https://shop.example.test/docs#iPhone",
+      "https://shop.example.test/blog/2024-year-in-review",
+      "https://shop.example.test/category/strengths-and-weaknesses",
+      "https://shop.example.test/products/blue-running-shoes-size-10",
     ]) expect(resumableUrl(url, redact), url).toBe(url);
   });
 
@@ -605,6 +612,57 @@ describe("the page kept for a continuation", () => {
     expect(launches[1]?.driver.calls.some((c) => c.method === "open")).toBe(false);
     for (const id of [a.id, b.id]) expect(readFileSync(join(h.home, "tasks", id, "events.jsonl"), "utf8")).not.toContain(key);
   });
+
+  {
+    // Synthetic keys derived at runtime from fixed public inputs:
+    // - fixture59: standard Base64 of SHA-256('fixture-59'), which starts with "/" and ends with "=".
+    // - fixture11475: Base64url of the first 16 bytes of SHA-256('fixture-11475') ("jSyrQwZwjyLixzDvniadlg").
+    // - testKey: Base64url of SHA-256('test'); md5: standard Base64 of MD5('test') (ends in "==").
+    const fixture59 = createHash("sha256").update("fixture-59").digest("base64");
+    const fixture11475 = createHash("sha256").update("fixture-11475").digest().subarray(0, 16).toString("base64url");
+    const testKey = createHash("sha256").update("test").digest("base64url");
+    const md5 = createHash("md5").update("test").digest("base64");
+    for (const [label, url] of [
+      ["a padded Base64 key that starts with / (not a hash route)", `https://shop.example.test/share#${fixture59}`],
+      ["a 22-letter Base64url key with short camel-case humps", `https://shop.example.test/share#${fixture11475}`],
+      ["a padded key in a hash route (#/share/<key>=)", `https://shop.example.test/#/share/${testKey}=`],
+      ["a padded key in a hashbang route (#!/view/<key>=)", `https://shop.example.test/#!/view/${testKey}=`],
+      ["a padded key as a path segment (/share/<key>=)", `https://shop.example.test/share/${testKey}=`],
+      ["a ==-padded MD5 key in a hash route", `https://shop.example.test/#/s/${md5}`],
+      ["a %3D%3D-padded MD5 key as a path segment", `https://shop.example.test/s/${encodeURIComponent(md5)}`],
+      ["a bare key followed by ?view=1", "https://shop.example.test/share#Zk9-xQ2_mP7vL1aB3cD5eF?view=1"],
+      ["a bare key followed by ;view=1", "https://shop.example.test/share#Zk9-xQ2_mP7vL1aB3cD5eF;view=1"],
+      ["#room=<id>|<key>", "https://shop.example.test/#room=a1B2c3D4e5F6g7H8i9J0|Zk9-xQ2_mP7vL1aB3cD5eF"],
+      ["a 22-letter all-lowercase key", `https://shop.example.test/share#${fixture11475.toLowerCase()}`],
+      ["a 22-letter all-uppercase key", `https://shop.example.test/share#${fixture11475.toUpperCase()}`],
+    ] as const) {
+      it(`drops a URL with ${label}`, () => {
+        expect(fixture59.startsWith("/") && fixture59.endsWith("=")).toBe(true);
+        expect(fixture11475).toBe("jSyrQwZwjyLixzDvniadlg");
+        expect(resumableUrl(url, (t) => t)).toBeUndefined();
+      });
+    }
+
+    for (const [label, url, key] of [
+      ["a /-prefixed padded Base64 fragment", `https://shop.example.test/share#${fixture59}`, fixture59.slice(1, 21)],
+      ["a 22-letter Base64url fragment", `https://shop.example.test/share#${fixture11475}`, fixture11475],
+      ["a padded hash-route key", `https://shop.example.test/#/share/${testKey}=`, testKey.slice(0, 20)],
+      ["a padded path key", `https://shop.example.test/share/${testKey}=`, testKey.slice(0, 20)],
+    ] as const) {
+      it(`does not save, reopen or log ${label}`, async () => {
+        const { factory, launches } = recordingFactory(() => (launches.length === 0 ? url : "about:blank"));
+        const h = harness({ config: { browser: { parkSec: 0 } }, script: { turns: [[finish("done")]] }, deps: { browserFactory: factory } });
+        const a = await h.run();
+        const runtime = readFileSync(join(h.home, "tasks", a.id, "session.json"), "utf8");
+        expect(runtime).not.toContain(key);
+        expect(JSON.parse(runtime)).not.toHaveProperty("lastUrl");
+        const b = await h.run({ resumeFrom: a.id });
+        expect(b.status).toBe("succeeded");
+        expect(launches[1]?.driver.calls.some((c) => c.method === "open")).toBe(false);
+        for (const id of [a.id, b.id]) expect(readFileSync(join(h.home, "tasks", id, "events.jsonl"), "utf8")).not.toContain(key);
+      });
+    }
+  }
 
   it("does not save, reopen or log a share link whose fragment is a padded Base64 key", async () => {
     const key = createHash("sha256").update("test").digest("base64");

@@ -176,14 +176,23 @@ function tokenLike(segment: string): boolean {
 }
 
 /**
- * A word of a readable anchor (`reviews`, `Getting`, `FAQ`, `camelCaseHeading`): at most 24 letters, in one case or
- * in camel case whose words average three letters or more. Random letters (`AbCdEfGhIj...`) are not words.
+ * A word of a readable anchor or slug (`reviews`, `Getting`, `FAQ`, `camelCaseHeading`, `iPhone`): at most 24
+ * letters, all one case or camel case whose humps after the first have three letters or more, and no run of six
+ * consonants. Random letters (`AbCdEf...`, `jSyrQwZwjyLixz...`, `qwzrtkpd...`) are not words.
  */
 function wordLike(word: string): boolean {
   if (word.length > 24) return false;
-  if (/^[a-z]+$/.test(word) || /^[A-Z]+$/.test(word)) return true;
-  const uppers = word.replace(/[^A-Z]/g, "").length;
-  return /^[A-Z]?[a-z]+(?:[A-Z][a-z]+)*$/.test(word) && word.length / Math.max(uppers, 1) >= 3;
+  const humps = word.split(/(?=[A-Z][a-z])/);
+  const shaped = /^[a-z]+$/.test(word) || /^[A-Z]+$/.test(word) || (/^[A-Za-z][a-z]*(?:[A-Z][a-z]+)*$/.test(word) && humps.slice(1).every((hump) => hump.length >= 3));
+  if (!shaped) return false;
+  // Words rarely run six consonants together (`strengths` has five); random letters usually do.
+  return humps.every((hump) => !/[^aeiouy]{6,}/i.test(hump));
+}
+
+/** Readable text: words (see {@link wordLike}) and short numbers, joined by `-`, `_` or spaces (`2024-year-in-review`). */
+function readable(text: string): boolean {
+  const parts = text.split(/[-_ .]+/).filter(Boolean);
+  return parts.length > 0 && parts.every((part) => wordLike(part) || /^\d{1,6}$/.test(part));
 }
 
 /** A fragment that is a plain page anchor: readable words joined by - or _, at most a short trailing number. */
@@ -193,10 +202,10 @@ function plainAnchor(anchor: string): boolean {
 }
 
 /**
- * A bare value that looks like a key, token or ID rather than a word, for fragments and query names and values:
- * a token-like value or UUID; a Base64 or Base64url string of 16+ characters (with `+` or a space it decoded to,
- * `/`, `-`, `_` and up to two `=` of padding) that mixes letters and digits, uses `+`, `/` or padding, or is not
- * made of readable words (random letters); or a comma-joined list with such a part (`#json=<id>,<key>`).
+ * A value that looks like a key, token or ID rather than readable text, for path and route segments and query and
+ * fragment names and values: a token-like value or UUID; anything with Base64 padding (`=`, `==`) or Base64
+ * symbols (`+`, `/`) around 8+ characters; a comma-joined list with such a part (`#json=<id>,<key>`); or 16+
+ * characters that are not readable words and short numbers (random letters, letters mixed with digits).
  */
 function keyLike(raw: string): boolean {
   const value = raw.trim();
@@ -204,12 +213,15 @@ function keyLike(raw: string): boolean {
   if (tokenLike(value) || UUID.test(value)) return true;
   if (value.includes(",")) return value.split(",").some((part) => keyLike(part));
   const body = value.replace(/={1,2}$/, "");
-  if (body.length < 16 || !/^[A-Za-z0-9+/ _-]+$/.test(body)) return false;
-  if (/\d/.test(body) && /[A-Za-z]/.test(body)) return true;
-  if (/[+/]/.test(body) || body.length !== value.length) return true;
-  // A space (a decoded +) between readable words is a search phrase; between random letters it is a key.
-  return !body.split(/[-_ ]+/).filter(Boolean).every(wordLike);
+  if (body.length >= 8 && (body !== value || /[+/]/.test(body))) return true;
+  if (tokenLike(body)) return true;
+  if (body.length < 16) return false;
+  return !readable(body);
 }
+
+/** Characters a parameter name or value in a fragment may hold; anything else (`|`, `?`, `;`, quotes) fails closed. */
+const FRAGMENT_VALUE = /^[A-Za-z0-9 _.~:+/,-]*$/;
+const PARAM_NAME = /^[A-Za-z][A-Za-z0-9_.-]{0,31}$/;
 
 function decode(text: string): string | undefined {
   try {
@@ -219,13 +231,60 @@ function decode(text: string): string | undefined {
   }
 }
 
+/** A path or client-side route segment that may be stored: readable or a short id, never a key, credential route or secret. */
+function segmentOk(raw: string, redact: (text: string) => string): boolean {
+  const segment = decode(raw);
+  if (segment === undefined) return false;
+  if (!segment) return true;
+  // A matrix parameter (`;jsessionid=...`) is a credential carrier like a query parameter: drop the URL.
+  if (segment.includes(";") || raw.includes(";") || segment.includes("@")) return false;
+  if (credentialSegment(segment) || redact(segment) !== segment) return false;
+  // A UUID names a record (`/orders/<uuid>`); anything else key-like, padded or not, is a credential.
+  return UUID.test(segment) || (!tokenLike(raw) && !keyLike(segment));
+}
+
+/** Query or fragment parameters that may be stored. `strict` (fragments) also limits names and values to plain characters. */
+function paramsOk(params: URLSearchParams, redact: (text: string) => string, strict: boolean): boolean {
+  for (const [name, value] of params) {
+    if (strict && (!PARAM_NAME.test(name) || !FRAGMENT_VALUE.test(value))) return false;
+    // A parameter with no value can be a bare value itself (`?<key>`, `#<key>&x=1`): judge its name as a value too.
+    if (keyLike(name) || name.includes("@") || redact(name) !== name) return false;
+    if (CREDENTIAL_PARAM.test(name) || keyLike(value) || value.includes("@") || redact(value) !== value) return false;
+  }
+  return true;
+}
+
+/**
+ * A fragment that may be stored: empty; a plain anchor (`#reviews`); a client-side route whose segments are all
+ * route-like (`#/cart/items`, `#!/view`), with an optional query of plain parameters; or plain parameters
+ * (`#tab=reviews`). Everything else, a `/`-prefixed key included, is dropped.
+ */
+function fragmentOk(fragment: string, redact: (text: string) => string): boolean {
+  if (!fragment) return true;
+  const route = /^!?\//.exec(fragment);
+  if (route) {
+    const [path = "", query] = fragment.slice(route[0].length - 1).split(/\?(.*)/s);
+    if (!/^[A-Za-z0-9/_.~%-]*$/.test(path)) return false;
+    if (!path.split("/").every((raw) => segmentOk(raw, redact))) return false;
+    return query === undefined || paramsOk(new URLSearchParams(query), redact, true);
+  }
+  if (!fragment.includes("=")) {
+    const anchor = decode(fragment);
+    return anchor !== undefined && plainAnchor(anchor) && !credentialSegment(anchor) && redact(anchor) === anchor;
+  }
+  // Parameters only: `name=value` pairs joined by `&`. A bare key with padding (`<key>=`) or other separators
+  // (`<key>?view=1`, `<key>;view=1`, `room=<id>|<key>`) fails the name or value check.
+  return paramsOk(new URLSearchParams(fragment), redact, true);
+}
+
 /**
  * The URL to keep for reopening in a continuation, or undefined when it must not be stored. It is dropped when
  * it, or any decoded part of it, contains a registered secret (`redact` changes it); when it is a sign-in,
- * verification, reset or callback link (by its path, whatever its token looks like); when it carries user info,
- * credential-like parameter names, token-like or ID-like parameter values, or an email address; or when it is
- * not a plain http(s) page. Anything ambiguous is dropped: the cost is only that a continuation starts from the
- * site instead of that page.
+ * verification, reset or callback link (by its path, whatever its token looks like); when a path segment,
+ * fragment or parameter looks like a key, token or ID (padded or not), or the fragment is anything but a plain
+ * anchor, route or parameters; when it carries user info, credential-like parameter names or an email address;
+ * or when it is not a plain http(s) page. Anything ambiguous is dropped: the cost is only that a continuation
+ * starts from the site instead of that page.
  */
 export function resumableUrl(url: string, redact: (text: string) => string): string | undefined {
   const trimmed = url.trim();
@@ -240,27 +299,8 @@ export function resumableUrl(url: string, redact: (text: string) => string): str
   if (parsed.username || parsed.password) return undefined;
   const decodedWhole = decode(trimmed);
   if (decodedWhole === undefined || redact(decodedWhole) !== decodedWhole || decodedWhole.includes("@")) return undefined;
-  // A fragment is either parameters (`#access_token=...`) or a client-side route (`#/verify/<id>?x=1`, `#!/...`).
-  const fragment = parsed.hash.replace(/^#/, "");
-  const routed = /^!?\//.test(fragment);
-  const [fragmentPath = "", fragmentQuery = ""] = routed ? fragment.replace(/^!/, "").split(/\?(.*)/s) : ["", fragment];
-  // A bare fragment that is not a route is either a page anchor (`#reviews`, `#section-2`) or a value of its own,
-  // such as a share link's decryption key, Base64 padding (`=`, `==`) included: keep only a plain anchor.
-  if (!routed && fragment && (!fragment.includes("=") || /^[^=&]+={1,2}$/.test(fragment))) {
-    const anchor = decode(fragment);
-    if (anchor === undefined || !plainAnchor(anchor) || credentialSegment(anchor) || redact(anchor) !== anchor) return undefined;
-  }
-  for (const params of [parsed.searchParams, new URLSearchParams(fragmentQuery)]) {
-    for (const [name, value] of params) {
-      // A parameter with no value can be a bare value itself (`?<key>`, `#<key>&x=1`): judge its name as a value too.
-      if (keyLike(name) || name.includes("@")) return undefined;
-      if (CREDENTIAL_PARAM.test(name) || keyLike(value) || value.includes("@") || redact(value) !== value || redact(name) !== name) return undefined;
-    }
-  }
-  for (const raw of [...parsed.pathname.split("/"), ...fragmentPath.split("/")]) {
-    const segment = decode(raw);
-    // A matrix parameter (`;jsessionid=...`) is a credential carrier like a query parameter: drop the URL.
-    if (segment === undefined || segment.includes(";") || raw.includes(";") || credentialSegment(segment) || tokenLike(raw) || tokenLike(segment) || redact(segment) !== segment || segment.includes("@")) return undefined;
-  }
+  if (!parsed.pathname.split("/").every((raw) => segmentOk(raw, redact))) return undefined;
+  if (!paramsOk(parsed.searchParams, redact, false)) return undefined;
+  if (!fragmentOk(parsed.hash.replace(/^#/, ""), redact)) return undefined;
   return trimmed;
 }

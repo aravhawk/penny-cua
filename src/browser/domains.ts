@@ -103,6 +103,7 @@ const READ = "agent_browser_read";
 const TAB_LIST = "agent_browser_tab_list";
 const GET_URL = "agent_browser_get_url";
 const GET_TITLE = "agent_browser_get_title";
+const SCREENSHOT = "agent_browser_screenshot";
 
 const blocked = (text: string): CallToolResult => ({ isError: true, content: [{ type: "text", text }] });
 
@@ -197,10 +198,34 @@ export class NavigationGuard {
     if (name === READ) return this.read(args, upstream);
     if (name === GET_URL) return this.url(upstream);
     if (name === GET_TITLE) return this.title();
+    if (name === SCREENSHOT) return this.capture(upstream);
     const result = await upstream();
     const escaped = await this.enforce();
     if (escaped) return blocked(escaped);
     return name === TAB_LIST ? this.filterTabs(result) : result;
+  }
+
+  /**
+   * A screenshot needs an http(s) page on the list before and after the capture: an about:blank, about:srcdoc,
+   * data: or error page can show content from an origin its address does not reveal, so under an allowlist it is
+   * never captured, though navigation may still pass through about:blank (see {@link capturable}).
+   */
+  private async capture(upstream: () => Promise<CallToolResult>): Promise<CallToolResult> {
+    const before = await pageUrl(this.call);
+    if (!this.capturable(before)) return this.withholdCapture(before);
+    const result = await upstream();
+    const after = await pageUrl(this.call);
+    if (!this.capturable(after)) return this.withholdCapture(after);
+    return result;
+  }
+
+  private capturable(url: string): boolean {
+    return /^https?:\/\//i.test(url.trim()) && this.allows(url);
+  }
+
+  private async withholdCapture(url: string): Promise<CallToolResult> {
+    if (!this.allows(url)) await this.enforce();
+    return blocked(`penny-cua withheld the screenshot: ${describeTarget(url)} is not an http(s) page this task may visit (${this.domains.join(", ") || "no site"}). Open an allowed page first.`);
   }
 
   /** get_url is judged by the address it returned, not by a later look that a redirect could have changed. */

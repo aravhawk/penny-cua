@@ -49,6 +49,8 @@ function fakeUpstream(start = "https://shop.example.test/") {
         return { content: [{ type: "text", text: `- heading "page at ${state.url}" [ref=e1]` }] };
       case "agent_browser_get_title":
         return { content: [{ type: "text", text: `title of ${state.url}` }] };
+      case "agent_browser_screenshot":
+        return { content: [{ type: "image", data: Buffer.from(`pixels of ${state.url}`).toString("base64"), mimeType: "image/png" }] };
       case "agent_browser_eval": {
         const result = JSON.stringify({ url: state.url, title: `title of ${state.url}` });
         return { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: { response: { success: true, data: { result } } } };
@@ -375,6 +377,33 @@ describe("allowedDomains guard in the proxy's call handler", () => {
     const res = await handle("agent_browser_get_title", {});
     expect(res.isError).toBe(true);
     expect(text(res)).not.toContain("4242");
+  });
+
+  for (const page of ["about:blank", "about:srcdoc", "data:text/html,<p>x</p>", "chrome-error://chromewebdata/"]) {
+    it(`returns no screenshot of ${page} through the proxy, whose content may come from another origin`, async () => {
+      const { up, handle } = handler(["shop.example.test"], page, { lean: false });
+      const res = await handle("agent_browser_screenshot", {});
+      expect(res.isError).toBe(true);
+      expect(res.content.some((part) => part.type === "image")).toBe(false);
+      expect(text(res)).toMatch(/withheld the screenshot/);
+      expect(up.state.ran).not.toContain("agent_browser_screenshot");
+    });
+  }
+
+  it("returns no screenshot when the page left the list during the capture, and still returns one of an allowed page", async () => {
+    const { up, handle } = handler(["shop.example.test"], undefined, { lean: false });
+    const ok = await handle("agent_browser_screenshot", {});
+    expect(ok.isError).toBeFalsy();
+    expect(ok.content.some((part) => part.type === "image")).toBe(true);
+    const moving = createCallHandler({ redact: async (t) => t, allowedDomains: ["shop.example.test"], lean: false }, async (name, args) => {
+      const res = await up.call(name, args);
+      if (name === "agent_browser_screenshot") up.state.url = "about:blank";
+      return res;
+    });
+    up.state.url = "https://shop.example.test/";
+    const res = await moving("agent_browser_screenshot", {});
+    expect(res.isError).toBe(true);
+    expect(res.content.some((part) => part.type === "image")).toBe(false);
   });
 
   it("passes every call straight through when the task has no allowlist", async () => {
