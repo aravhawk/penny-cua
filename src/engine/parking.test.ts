@@ -708,6 +708,63 @@ describe("the page kept for a continuation", () => {
     }
   }
 
+  {
+    // Synthetic values: bearer is a made-up v4 UUID; unpaddedMd5 is the Base64 of MD5('fixture-43') without its
+    // "==" ("jB+KzZ/JKa3ay7/R6CSC5w"), whose "+" and "/" split it into short pieces.
+    const bearer = "3f2c1a7e-9b4d-4c6e-8a1f-2d3e4f5a6b7c";
+    const unpaddedMd5 = createHash("md5").update("fixture-43").digest("base64").replace(/=+$/, "");
+    const base = "https://shop.example.test";
+    for (const [label, path] of [
+      ["a UUID bearer in the hash route of a share page", `/share/#/${bearer}`],
+      ["a public dashboard share link", `/public/dashboard/${bearer}`],
+      ["a hyphenated share-link route", `/share-link/${bearer}`],
+      ["an underscored share_link route", `/share_link/${bearer}`],
+      ["a plural shares route", `/shares/${bearer}`],
+      ["a shared-links route", `/shared-links/${bearer}`],
+      ["a public-link route", `/public-link/${bearer}`],
+      ["a plural #/shares/ hash route", `/app#/shares/${bearer}`],
+      ["a hyphenated #/share-link/ hash route", `/app#/share-link/${bearer}`],
+      ["an unpadded Base64 key with + and / under /files/", `/files/${unpaddedMd5}`],
+      ["an unpadded Base64 key with + and / under /d/", `/d/${unpaddedMd5}`],
+    ] as const) {
+      it(`drops ${label}`, () => {
+        expect(unpaddedMd5).toBe("jB+KzZ/JKa3ay7/R6CSC5w");
+        expect(resumableUrl(base + path, (t) => t)).toBeUndefined();
+      });
+    }
+
+    it("keeps a readable nested share page", () => {
+      expect(resumableUrl(`${base}/share/photos/summer`, (t) => t)).toBe(`${base}/share/photos/summer`);
+    });
+
+    it("keeps readable share hash routes, public assets and paths with a readable +", () => {
+      for (const path of ["/share/#/photos/summer", "/public/images/logo.png", "/tags/c++", "/search/red+shoes", "/blog/linkedin-tips", `/orders/${bearer}`, `/app#/orders/${bearer}`]) {
+        expect(resumableUrl(base + path, (t) => t), path).toBe(base + path);
+      }
+    });
+
+    for (const [label, path, needle] of [
+      ["a UUID bearer in a share page's hash route", `/share/#/${bearer}`, bearer],
+      ["a public dashboard share link", `/public/dashboard/${bearer}`, bearer],
+      ["a share-link route", `/share-link/${bearer}`, bearer],
+      ["an unpadded Base64 key with + and /", `/files/${unpaddedMd5}`, "JKa3ay7"],
+    ] as const) {
+      it(`does not save, reopen or log ${label}`, async () => {
+        const url = base + path;
+        const { factory, launches } = recordingFactory(() => (launches.length === 0 ? url : "about:blank"));
+        const h = harness({ config: { browser: { parkSec: 0 } }, script: { turns: [[finish("done")]] }, deps: { browserFactory: factory } });
+        const a = await h.run();
+        const runtime = readFileSync(join(h.home, "tasks", a.id, "session.json"), "utf8");
+        expect(runtime).not.toContain(needle);
+        expect(JSON.parse(runtime)).not.toHaveProperty("lastUrl");
+        const b = await h.run({ resumeFrom: a.id });
+        expect(b.status).toBe("succeeded");
+        expect(launches[1]?.driver.calls.some((c) => c.method === "open")).toBe(false);
+        for (const id of [a.id, b.id]) expect(readFileSync(join(h.home, "tasks", id, "events.jsonl"), "utf8")).not.toContain(needle);
+      });
+    }
+  }
+
   it("does not save, reopen or log a share link whose fragment is a padded Base64 key", async () => {
     const key = createHash("sha256").update("test").digest("base64");
     const share = `https://shop.example.test/share#${key}`;

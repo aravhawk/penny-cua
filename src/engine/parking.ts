@@ -237,25 +237,66 @@ function decode(text: string): string | undefined {
 }
 
 /** Path words that put the next segments' bearer id or key in the URL (`/share/<id>`, `#/s/<key>`). */
-const SHARE_ROUTE = new Set(["share", "shared", "sharing", "s", "l", "link", "links", "shortlink", "sharelink", "publiclink"]);
+/** Share words that may appear inside a compound segment (`share-link`, `shared_links`, `publicLink`), plural or not. */
+const SHARE_PARTS = new Set(["share", "shared", "sharing", "link", "shortlink", "sharelink", "publiclink"]);
+/** Short or generic share words that count only as a whole segment (`/s/<id>`, `/l/<id>`, `/public/dashboard/<id>`). */
+const SHARE_WHOLE = new Set(["s", "l", "public"]);
+
+/** Decode a path segment. Unlike a query, a path keeps `+` as `+`, so a Base64 key's `+` is not read as a space. */
+function decodePath(raw: string): string | undefined {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return undefined;
+  }
+}
+
+/** True when a path segment names a share route (see {@link SHARE_PARTS} and {@link SHARE_WHOLE}). */
+function shareWord(raw: string): boolean {
+  const segment = decodePath(raw) ?? "";
+  const parts = segment
+    .split(/[-_.~]+|(?<=[a-z0-9])(?=[A-Z])/)
+    .map((part) => part.toLowerCase().replace(/s$/, ""))
+    .filter(Boolean);
+  const joined = parts.join("");
+  return SHARE_WHOLE.has(segment.toLowerCase()) || SHARE_PARTS.has(joined) || parts.some((part) => SHARE_PARTS.has(part));
+}
+
+/** A segment after a share word: readable words only, so a key, a UUID bearer id or a slashed Base64 piece is not. */
+function sharedItemOk(raw: string): boolean {
+  const segment = decodePath(raw);
+  return segment !== undefined && !segment.includes("+") && readable(segment);
+}
 
 /**
  * A path (the URL's, or a client-side route's) that may be stored. It is judged whole before its segments, since
- * a Base64 key's own `/` would otherwise split it into harmless-looking pieces: any segment ending in Base64
- * padding (`=`, `==`, `%3D`) drops it, and on a share route (see {@link SHARE_ROUTE}) everything after the share
- * word is the shared item's key or bearer id and must be readable words (a UUID there is a bearer id, not a
- * record). Then every segment must pass {@link segmentOk}.
+ * a Base64 key's own `/` would otherwise split it into harmless-looking pieces:
+ * - any segment ending in Base64 padding (`=`, `==`, `%3D`) drops it;
+ * - a segment with a `+` must be readable words around it (`red+shoes`, `c++`), not Base64 pieces (`jB+KzZ`);
+ * - on a share route (see {@link shareWord}), every segment after the share word is the shared item's key or
+ *   bearer id and must be readable words, so a UUID there is a bearer id, not a record. `inShare` says the
+ *   enclosing URL path was already a share route (`/share/#/<id>`): then every segment of this one counts.
+ * Then every segment must pass {@link segmentOk}.
  */
-function pathOk(path: string, redact: (text: string) => string): boolean {
+function pathOk(path: string, redact: (text: string) => string, inShare = false): boolean {
   if (/(?:=|%3D)(?:\/|$)/i.test(path)) return false;
   const segments = path.split("/");
-  const share = segments.findIndex((raw) => SHARE_ROUTE.has((decode(raw) ?? "").toLowerCase()));
-  if (share >= 0) {
+  for (const raw of segments) {
+    const segment = decodePath(raw);
+    if (segment === undefined) return false;
+    if (segment.includes("+") && !segment.split("+").filter(Boolean).every((piece) => readable(piece))) return false;
+  }
+  const share = inShare ? -1 : segments.findIndex(shareWord);
+  if (inShare || share >= 0) {
     const rest = segments.slice(share + 1).filter(Boolean);
-    const whole = rest.map((raw) => decode(raw) ?? "\u0000").join("/");
-    if (rest.length > 0 && (keyLike(whole) || !rest.every((raw) => readable(decode(raw) ?? "")))) return false;
+    if (!rest.every(sharedItemOk)) return false;
   }
   return segments.every((raw) => segmentOk(raw, redact));
+}
+
+/** True when the URL path is a share route, so a hash route under it carries the shared item (`/share/#/<id>`). */
+function sharePath(path: string): boolean {
+  return path.split("/").some(shareWord);
 }
 
 /** A path or client-side route segment that may be stored: readable or a short id, never a key, credential route or secret. */
@@ -286,13 +327,13 @@ function paramsOk(params: URLSearchParams, redact: (text: string) => string, str
  * route-like (`#/cart/items`, `#!/view`), with an optional query of plain parameters; or plain parameters
  * (`#tab=reviews`). Everything else, a `/`-prefixed key included, is dropped.
  */
-function fragmentOk(fragment: string, redact: (text: string) => string): boolean {
+function fragmentOk(fragment: string, redact: (text: string) => string, inShare = false): boolean {
   if (!fragment) return true;
   const route = /^!?\//.exec(fragment);
   if (route) {
     const [path = "", query] = fragment.slice(route[0].length - 1).split(/\?(.*)/s);
     if (!/^[A-Za-z0-9/_.~%-]*$/.test(path)) return false;
-    if (!pathOk(path, redact)) return false;
+    if (!pathOk(path, redact, inShare)) return false;
     return query === undefined || paramsOk(new URLSearchParams(query), redact, true);
   }
   if (!fragment.includes("=")) {
@@ -328,6 +369,6 @@ export function resumableUrl(url: string, redact: (text: string) => string): str
   if (decodedWhole === undefined || redact(decodedWhole) !== decodedWhole || decodedWhole.includes("@")) return undefined;
   if (!pathOk(parsed.pathname, redact)) return undefined;
   if (!paramsOk(parsed.searchParams, redact, false)) return undefined;
-  if (!fragmentOk(parsed.hash.replace(/^#/, ""), redact)) return undefined;
+  if (!fragmentOk(parsed.hash.replace(/^#/, ""), redact, sharePath(parsed.pathname))) return undefined;
   return trimmed;
 }
