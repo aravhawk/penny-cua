@@ -49,6 +49,10 @@ function fakeUpstream(start = "https://shop.example.test/") {
         return { content: [{ type: "text", text: `- heading "page at ${state.url}" [ref=e1]` }] };
       case "agent_browser_get_title":
         return { content: [{ type: "text", text: `title of ${state.url}` }] };
+      case "agent_browser_eval": {
+        const result = JSON.stringify({ url: state.url, title: `title of ${state.url}` });
+        return { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: { response: { success: true, data: { result } } } };
+      }
       case "agent_browser_tab_list": {
         const tabs = [
           { tabId: "t1", active: true, title: `title of ${state.url}`, url: state.url },
@@ -320,6 +324,39 @@ describe("allowedDomains guard in the proxy's call handler", () => {
       expect(text(res), tool).not.toMatch(/4242|private/);
       expect(up.state.url, tool).not.toContain("evil.example.invalid");
     }
+  });
+
+  it("judges get_url and get_title by the page they read, so a redirect back onto the allowlist cannot leak the forbidden one", async () => {
+    // A tab on a forbidden page that redirects back to an allowed one right after it is looked at once.
+    const forbidden = "https://evil.example.invalid/orders/4242?ref=private";
+    const make = () => {
+      const seq = [forbidden, "https://shop.example.test/"];
+      const look = (): string => (seq.length > 1 ? (seq.shift() as string) : (seq[0] as string));
+      const ran: string[] = [];
+      const call = async (name: string, args: Record<string, unknown>): Promise<CallToolResult> => {
+        ran.push(name);
+        if (name === "agent_browser_get_url") return { content: [{ type: "text", text: look() }] };
+        if (name === "agent_browser_get_title") return { content: [{ type: "text", text: `Private: order 4242 at ${look()}` }] };
+        if (name === "agent_browser_eval" && String(args["script"]).includes("location.href")) {
+          const url = look();
+          const result = JSON.stringify({ url, title: url === forbidden ? "Private: order 4242" : "Shop" });
+          return { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: { response: { success: true, data: { result } } } };
+        }
+        return { content: [{ type: "text", text: "ok" }] };
+      };
+      return { call, ran };
+    };
+    for (const tool of ["agent_browser_get_url", "agent_browser_get_title"]) {
+      const up = make();
+      const handle = createCallHandler({ redact: async (t) => t, allowedDomains: ["shop.example.test"], lean: false }, up.call);
+      const res = await handle(tool, {});
+      expect(res.isError, tool).toBe(true);
+      expect(text(res), tool).not.toMatch(/4242|private|Private/);
+    }
+    // On an allowed page the title comes back.
+    const ok = createCallHandler({ redact: async (t) => t, allowedDomains: ["shop.example.test"], lean: false }, fakeUpstream().call);
+    const titled = await ok("agent_browser_get_title", {});
+    expect(titled.isError, text(titled)).toBeFalsy();
   });
 
   it("passes every call straight through when the task has no allowlist", async () => {

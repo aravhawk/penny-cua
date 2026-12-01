@@ -16,6 +16,7 @@ import {
 } from "../types.js";
 import { ConflictError, errorMessage, InvalidInputError, NotFoundError, PennyError } from "../util/errors.js";
 import { newId } from "../util/ids.js";
+import { maskedValues } from "../util/redact.js";
 import { nowIso } from "../util/time.js";
 import { resolveAgentConfig } from "./acp/presets.js";
 import { EngineBusyError, startControlServer, type ControlServer } from "./control.js";
@@ -125,10 +126,14 @@ class TaskEngine implements PennyEngine {
       return undefined;
     });
     await this.rpc.start();
+    this.store.reconcileOrphans();
     for (const task of this.store.loadAll()) {
       if (task.spec.callbackSecret) this.deps.redactor.add(task.spec.callbackSecret);
       // task.json holds the redacted prompt and stays the public task; the prompt as written goes to the runner only.
       const executionPrompt = this.store.recoverExecutionPrompt(task);
+      // A fresh daemon's redactor does not know the values the saved prompt masked (vault values register later):
+      // learn them from the private copy, so nothing the agent echoes back reaches a public field unredacted.
+      if (executionPrompt !== undefined) for (const value of maskedValues(executionPrompt, task.spec.prompt)) this.deps.redactor.add(value);
       this.entries.set(task.id, { task, ...(executionPrompt !== undefined ? { executionPrompt } : {}) });
     }
     this.recover();

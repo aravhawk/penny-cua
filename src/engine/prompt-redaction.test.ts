@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createHarness, type Harness } from "../../tests/helpers/engine-harness.js";
 import { EMPTY_USAGE } from "../types.js";
-import { SecretRedactor } from "../util/redact.js";
+import { maskedValues, SecretRedactor } from "../util/redact.js";
 import { TaskStore } from "./store.js";
 
 /**
@@ -85,6 +85,39 @@ describe("prompt redaction", () => {
     expect(sent.some((p) => p.includes(`Second task: subscribe ${EMAIL}`))).toBe(true);
     // The private copy is gone once the task has ended.
     expect(existsSync(join(dir, "execution.json"))).toBe(false);
+  });
+
+  it("after a cold restart, keeps a masked prompt value redacted in every public field even when the agent echoes it", async () => {
+    const h = createHarness({
+      script: { turns: [[{ say: `Subscribed ${EMAIL}.` }, { call: "penny.report_progress", args: { message: `signed up ${EMAIL}` } }, { call: "penny.finish_task", args: { outcome: "success", summary: `Subscribed ${EMAIL} to the newsletter`, data: { email: EMAIL } } }]] },
+    });
+    harnesses.push(h);
+    // Saved by an earlier daemon that knew the email as a vault value; this daemon's redactor starts empty.
+    const redactor = new SecretRedactor();
+    redactor.add(EMAIL);
+    new TaskStore(join(h.home, "tasks"), redactor).save({ id: "task_echo", spec: { prompt: `Subscribe ${EMAIL} to the newsletter` }, status: "queued", agent: "mock", createdAt: new Date().toISOString(), usage: { ...EMPTY_USAGE } });
+    await h.engine.start();
+    const done = await h.engine.waitTask("task_echo", { timeoutMs: 30_000 });
+    expect(done.status).toBe("succeeded");
+    // The agent got the address, and every public view of the finished task masks it.
+    expect(h.mockLog().some((e) => e.type === "prompt" && String(e["text"]).includes(`Subscribe ${EMAIL} to the newsletter`))).toBe(true);
+    expect(done.result?.summary).toBe("Subscribed [REDACTED] to the newsletter");
+    expect(JSON.stringify(done)).not.toContain(EMAIL);
+    expect(JSON.stringify(await h.engine.getTask("task_echo"))).not.toContain(EMAIL);
+    expect(JSON.stringify(await h.engine.listTasks())).not.toContain(EMAIL);
+    const dir = join(h.home, "tasks", "task_echo");
+    expect(readFileSync(join(dir, "task.json"), "utf8")).not.toContain(EMAIL);
+    expect(readFileSync(join(dir, "events.jsonl"), "utf8")).not.toContain(EMAIL);
+    expect(existsSync(join(dir, "execution.json"))).toBe(false);
+  });
+
+  it("finds the values a redacted prompt masked", () => {
+    const other = ["second", "example.test"].join("@");
+    expect(maskedValues(`Use ${EMAIL} and ${other} now`, "Use [REDACTED] and [REDACTED] now")).toEqual([EMAIL, other]);
+    expect(maskedValues(`${EMAIL}`, "[REDACTED]")).toEqual([EMAIL]);
+    expect(maskedValues(`x ${EMAIL}${other} y`, "x [REDACTED][REDACTED] y")).toEqual([`${EMAIL}${other}`]);
+    expect(maskedValues("no secrets here", "no secrets here")).toEqual([]);
+    expect(maskedValues("something else", "Use [REDACTED] now")).toEqual([]);
   });
 
   describe("after a save that a crash cut short", () => {

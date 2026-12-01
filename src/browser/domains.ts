@@ -99,6 +99,8 @@ const URL_ARGS: Record<string, string> = {
 };
 const READ = "agent_browser_read";
 const TAB_LIST = "agent_browser_tab_list";
+const GET_URL = "agent_browser_get_url";
+const GET_TITLE = "agent_browser_get_title";
 
 const blocked = (text: string): CallToolResult => ({ isError: true, content: [{ type: "text", text }] });
 
@@ -107,6 +109,21 @@ function readFinalUrl(result: CallToolResult): string | undefined {
   // Only finalUrl says where the text came from; `url` is just what was asked for, before any redirect.
   const url = (result.structuredContent as { response?: { data?: { finalUrl?: unknown } } } | undefined)?.response?.data?.finalUrl;
   return typeof url === "string" && url.trim() ? url : undefined;
+}
+
+/** The `{ url, title }` an eval of the current page returned, or undefined when it cannot be read. */
+function parseObservation(result: CallToolResult | undefined): { url: string; title: string } | undefined {
+  if (!result || result.isError) return undefined;
+  const raw = (result.structuredContent as { response?: { data?: { result?: unknown } } } | undefined)?.response?.data?.result ?? result.content.map((part) => (part.type === "text" ? part.text : "")).join("");
+  let value: unknown = raw;
+  try {
+    if (typeof value === "string") value = JSON.parse(value);
+    if (typeof value === "string") value = JSON.parse(value);
+  } catch {
+    return undefined;
+  }
+  const seen = value as { url?: unknown; title?: unknown } | null;
+  return seen && typeof seen.url === "string" && typeof seen.title === "string" ? { url: seen.url, title: seen.title } : undefined;
 }
 
 /** Scheme and host of `url`, never its path, query or fragment (they can carry tokens), for refusal messages. */
@@ -176,10 +193,31 @@ export class NavigationGuard {
     const refused = this.check(name, args);
     if (refused || !this.active) return refused ?? upstream();
     if (name === READ) return this.read(args, upstream);
+    if (name === GET_URL) return this.url(upstream);
+    if (name === GET_TITLE) return this.title();
     const result = await upstream();
     const escaped = await this.enforce();
     if (escaped) return blocked(escaped);
     return name === TAB_LIST ? this.filterTabs(result) : result;
+  }
+
+  /** get_url is judged by the address it returned, not by a later look that a redirect could have changed. */
+  private async url(upstream: () => Promise<CallToolResult>): Promise<CallToolResult> {
+    const result = await upstream();
+    if (result.isError) return result;
+    const url = result.content.map((part) => (part.type === "text" ? part.text : "")).join("").trim();
+    if (this.allows(url)) return result;
+    await this.enforce();
+    return blocked(`${this.refusal(url)} The page's address was withheld.`);
+  }
+
+  /** get_title reads the title and the address in one look at the page, so the title is never judged by another page's address. */
+  private async title(): Promise<CallToolResult> {
+    const seen = parseObservation(await this.call("agent_browser_eval", { script: "JSON.stringify({ url: location.href, title: document.title })" }).catch(() => undefined));
+    if (!seen) return blocked("penny-cua withheld the page title: it could not check the page against this task's allowedDomains.");
+    if (this.allows(seen.url)) return { content: [{ type: "text", text: seen.title }] };
+    await this.enforce();
+    return blocked(`${this.refusal(seen.url)} The page's title was withheld.`);
   }
 
   /**

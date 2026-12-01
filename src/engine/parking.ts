@@ -146,13 +146,26 @@ const CREDENTIAL_WORDS = new Set([
 ]);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** True when a decoded path segment names a credential route (see {@link CREDENTIAL_WORDS}). */
+/**
+ * Credential words distinctive enough to match anywhere inside a part, so compounds written without a separator
+ * (`resetpassword`, `confirmemail`, `acceptinvite`, `emaillogin`, `VERIFYEMAIL`) are caught too. The short or
+ * common ones in {@link CREDENTIAL_WORDS} (`auth`, `sso`, `session`, ...) match only as whole parts, so a page
+ * such as `/blog/authors` is not mistaken for a sign-in route.
+ */
+const CREDENTIAL_STEMS = [
+  "verif", "confirm", "activat", "reset", "password", "passwd", "recover", "invit", "login", "logon", "signin", "signon", "magic",
+  "token", "oauth", "callback", "saml", "onetime", "unsubscribe",
+];
+
+/** True when a decoded path segment names a credential route (see {@link CREDENTIAL_WORDS} and {@link CREDENTIAL_STEMS}). */
 function credentialSegment(segment: string): boolean {
   const parts = segment
     .split(/[-_.~:+\s]+|(?<=[a-z0-9])(?=[A-Z])/)
     .map((part) => part.toLowerCase())
     .filter(Boolean);
-  return parts.some((part, i) => CREDENTIAL_WORDS.has(part) || CREDENTIAL_WORDS.has(part + (parts[i + 1] ?? "")));
+  if (parts.some((part, i) => CREDENTIAL_WORDS.has(part) || CREDENTIAL_WORDS.has(part + (parts[i + 1] ?? "")))) return true;
+  const joined = parts.join("");
+  return CREDENTIAL_STEMS.some((stem) => parts.some((part) => part.includes(stem)) || joined.includes(stem));
 }
 
 /** A path segment that looks like a token (a JWT, a signed key such as `MTI:1uB5Xx:...`, or a long opaque string) rather than a page name. */
@@ -202,7 +215,8 @@ export function resumableUrl(url: string, redact: (text: string) => string): str
   }
   for (const raw of [...parsed.pathname.split("/"), ...fragmentPath.split("/")]) {
     const segment = decode(raw);
-    if (segment === undefined || credentialSegment(segment) || tokenLike(raw) || tokenLike(segment) || redact(segment) !== segment || segment.includes("@")) return undefined;
+    // A matrix parameter (`;jsessionid=...`) is a credential carrier like a query parameter: drop the URL.
+    if (segment === undefined || segment.includes(";") || raw.includes(";") || credentialSegment(segment) || tokenLike(raw) || tokenLike(segment) || redact(segment) !== segment || segment.includes("@")) return undefined;
   }
   return trimmed;
 }

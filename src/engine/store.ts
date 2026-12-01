@@ -109,10 +109,36 @@ export class TaskStore {
     const { callbackSecret, ...spec } = task.spec;
     const stored = this.redactor.redactValue({ ...task, spec });
     const execution = join(dir, EXECUTION_FILE);
+    const publicTask = callbackSecret ? { ...stored, spec: { ...stored.spec, callbackSecret } } : stored;
     const keep = !isTerminal(task.status) && executionPrompt !== stored.spec.prompt;
-    if (keep) writeJsonFile(execution, { prompt: executionPrompt, public: stored.spec.prompt });
-    writeJsonFile(join(dir, "task.json"), callbackSecret ? { ...stored, spec: { ...stored.spec, callbackSecret } } : stored);
+    // The sidecar also carries the task.json it precedes, so a crash before the very first task.json is recoverable.
+    if (keep) writeJsonFile(execution, { prompt: executionPrompt, public: stored.spec.prompt, task: publicTask });
+    writeJsonFile(join(dir, "task.json"), publicTask);
     if (!keep) rmSync(execution, { force: true });
+  }
+
+  /**
+   * At engine start, before {@link loadAll}: a task directory with execution.json but no task.json is a save cut
+   * short before its first task.json. The task.json it carries is written out so the task runs; a sidecar that
+   * carries none (or a broken one) is removed, so a raw prompt never sits on disk with no task to own it.
+   */
+  reconcileOrphans(): void {
+    if (!existsSync(this.tasksDir)) return;
+    for (const entry of readdirSync(this.tasksDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const dir = join(this.tasksDir, entry.name);
+      const sidecar = join(dir, EXECUTION_FILE);
+      if (existsSync(join(dir, "task.json")) || !existsSync(sidecar)) continue;
+      let task: unknown;
+      try {
+        task = (JSON.parse(readFileSync(sidecar, "utf8")) as { task?: unknown }).task;
+      } catch {
+        task = undefined;
+      }
+      const valid = typeof task === "object" && task !== null && (task as Task).id === entry.name && typeof (task as Task).spec?.prompt === "string" && typeof (task as Task).status === "string";
+      if (valid && !isTerminal((task as Task).status)) writeJsonFile(join(dir, "task.json"), task);
+      else rmSync(sidecar, { force: true });
+    }
   }
 
   /**

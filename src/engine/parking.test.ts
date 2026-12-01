@@ -290,7 +290,7 @@ describe("browser while a question is parked", () => {
  * continuation that attaches to the session sees it), and closing the browser drops it.
  */
 function sessionFactory(
-  opts: { onLaunch?: (launch: Launch & { launchedAt: number }, pages: Map<string, string>) => void; failOn?: number; redirects?: Map<string, string>; stuckOnBlank?: boolean } = {},
+  opts: { onLaunch?: (launch: Launch & { launchedAt: number }, pages: Map<string, string>) => void; failOn?: number; redirects?: Map<string, string>; stuckOnBlank?: boolean; closeFailsFor?: number } = {},
 ) {
   const pages = new Map<string, string>();
   const launches: Array<Launch & { launchedAt: number }> = [];
@@ -320,6 +320,7 @@ function sessionFactory(
       headless: ctx.spec.headless ?? true,
       cleanup: async () => {
         launch.cleanups += 1;
+        if (opts.closeFailsFor === launches.indexOf(launch)) throw new Error("agent_browser_close timed out");
         pages.delete(session);
       },
       detach: async () => void (launch.detaches += 1),
@@ -377,6 +378,23 @@ describe("browser ownership across continuations and profiles", () => {
     expect(launches.find((l) => l.taskId === c.id)?.session).toBe(`pc-${a.id}`);
     // Never two browsers on one profile: the unrelated default-profile task waited for the continuation too.
     expect(at(e.id)).toBeGreaterThanOrEqual((finished.get(c.id) ?? 0) - 5);
+  });
+
+  it("a task refused the profile (its browser could not be closed) issues no browser command and parks nothing", async () => {
+    const { factory, launches } = sessionFactory({ closeFailsFor: 0, onLaunch: (launch, pages) => void (launches.length === 1 && pages.set(launch.session ?? "", shopUrl)) });
+    const h = harness({ script: { turns: [[finish("done")]] }, deps: { browserFactory: factory } });
+    const a = await h.run();
+    expect(a.status).toBe("succeeded");
+    const b = await h.run({ prompt: "Unrelated task on the same profile" });
+    expect(b.status).toBe("failed");
+    expect(b.error).toMatch(/could not be closed/);
+    // Not one command against the held profile (a get_url would start Chromium on it), and nothing parked.
+    expect(launches[1]?.driver.urlReads).toBe(0);
+    expect(launches[1]?.driver.calls).toEqual([]);
+    expect(launches[1]).toMatchObject({ cleanups: 0, detaches: 1 });
+    const c = await h.run({ prompt: "Another" });
+    expect(c.status).toBe("failed");
+    expect(launches[2]?.driver.urlReads).toBe(0);
   });
 
   it("keeps a parked browser tracked, never handed over or leaked, when the continuation's launch fails", async () => {
@@ -498,6 +516,16 @@ describe("the page kept for a continuation", () => {
       "https://shop.example.test/app#!/reset-password?id=7",
       `https://shop.example.test/accounts/confirm-email/MTI:1aB2cD:${"x9".repeat(14)}`,
       `https://shop.example.test/files/MTI:1aB2cD:${"x9".repeat(14)}`,
+      // Compounds written without a separator, in any case, and in a client-side route.
+      "https://shop.example.test/resetpassword/abc123",
+      "https://shop.example.test/confirmemail/123e4567-e89b-12d3-a456-426614174000",
+      "https://shop.example.test/acceptinvite/123e4567-e89b-12d3-a456-426614174000",
+      "https://shop.example.test/emaillogin/abc",
+      "https://shop.example.test/VERIFYEMAIL/abc",
+      "https://shop.example.test/app#/acceptinvite/123e4567-e89b-12d3-a456-426614174000",
+      // A session id as a matrix parameter in the path.
+      "https://shop.example.test/a;jsessionid=ABC123",
+      "https://shop.example.test/cart;sid=1/items",
       "file:///tmp/x",
       "javascript:void(0)",
     ]) expect(resumableUrl(url, redact), url).toBeUndefined();

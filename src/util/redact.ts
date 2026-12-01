@@ -49,3 +49,27 @@ export class SecretRedactor implements Redactor {
     return value;
   }
 }
+
+/**
+ * The values `redacted` masked in `raw`: what stands where each `[REDACTED]` marker is, found by walking the
+ * literal text between markers through `raw`. Adjacent markers come back as one value. Returns [] when `redacted`
+ * is not a redaction of `raw`.
+ */
+export function maskedValues(raw: string, redacted: string): string[] {
+  const pieces = redacted.split(REDACTED);
+  if (pieces.length < 2) return [];
+  const first = pieces[0] ?? "";
+  if (!raw.startsWith(first)) return [];
+  const values: string[] = [];
+  let at = first.length;
+  for (let i = 1; i < pieces.length; i++) {
+    const piece = pieces[i] ?? "";
+    const last = i === pieces.length - 1;
+    if (!last && piece === "") continue;
+    const end = last ? (raw.endsWith(piece) && raw.length - piece.length > at ? raw.length - piece.length : -1) : raw.indexOf(piece, at + 1);
+    if (end < 0) return values;
+    if (end > at) values.push(raw.slice(at, end));
+    at = end + piece.length;
+  }
+  return values;
+}

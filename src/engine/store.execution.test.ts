@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -50,7 +50,7 @@ describe("task.json and execution.json across a crash in save", () => {
     const next = { ...task, spec: { prompt: `${task.spec.prompt}\n\nAdditional instruction: weekly` } };
     crash.on = "task.json";
     expect(() => store.save(next)).toThrow(/simulated crash/);
-    expect(readExec(dir)).toEqual({ prompt: next.spec.prompt, public: "Subscribe [REDACTED]\n\nAdditional instruction: weekly" });
+    expect(readExec(dir)).toMatchObject({ prompt: next.spec.prompt, public: "Subscribe [REDACTED]\n\nAdditional instruction: weekly" });
     expect(readFileSync(join(dir, "task.json"), "utf8")).not.toContain("weekly");
     // The next start reconciles: task.json takes the redacted prompt execution.json recorded.
     const loaded = store.get("task_exec") as Task;
@@ -82,6 +82,41 @@ describe("task.json and execution.json across a crash in save", () => {
     expect(existsSync(join(dir, "execution.json"))).toBe(false);
     const leftover = store.get("task_exec") as Task;
     expect(store.recoverExecutionPrompt(leftover)).toBeUndefined();
+  });
+
+  it("recovers a task whose very first save was cut before task.json, instead of leaving its raw prompt on disk", () => {
+    const root = mkdtempSync(join(tmpdir(), "penny-exec-"));
+    dirs.push(root);
+    const redactor = new SecretRedactor();
+    redactor.add(EMAIL);
+    const task: Task = { id: "task_first", spec: { prompt: `Subscribe ${EMAIL}` }, status: "queued", agent: "mock", createdAt: new Date().toISOString(), usage: { ...EMPTY_USAGE } };
+    crash.on = "task.json";
+    expect(() => new TaskStore(root, redactor).save(task)).toThrow(/simulated crash/);
+    const dir = join(root, "task_first");
+    expect(existsSync(join(dir, "task.json"))).toBe(false);
+    expect(existsSync(join(dir, "execution.json"))).toBe(true);
+
+    // A fresh store at the next start, with a redactor that knows nothing yet.
+    const fresh = new TaskStore(root, new SecretRedactor());
+    expect(fresh.loadAll().map((t) => t.id)).toEqual([]);
+    fresh.reconcileOrphans();
+    const loaded = fresh.loadAll();
+    expect(loaded.map((t) => t.id)).toEqual(["task_first"]);
+    expect(loaded[0]?.spec.prompt).toBe("Subscribe [REDACTED]");
+    expect(readFileSync(join(dir, "task.json"), "utf8")).not.toContain(EMAIL);
+    expect(fresh.recoverExecutionPrompt(loaded[0] as Task)).toBe(task.spec.prompt);
+  });
+
+  it("removes a sidecar that has no task to own it", () => {
+    const root = mkdtempSync(join(tmpdir(), "penny-exec-"));
+    dirs.push(root);
+    const dir = join(root, "task_orphan");
+    mkdirSync(dir, { recursive: true });
+    // An older sidecar format, without the task it precedes.
+    writeFileSync(join(dir, "execution.json"), JSON.stringify({ prompt: `Subscribe ${EMAIL}`, public: "Subscribe [REDACTED]" }), { mode: 0o600 });
+    new TaskStore(root, new SecretRedactor()).reconcileOrphans();
+    expect(existsSync(join(dir, "execution.json"))).toBe(false);
+    expect(existsSync(join(dir, "task.json"))).toBe(false);
   });
 
   it("keeps execution.json owner-only and never puts the raw prompt in task.json", () => {

@@ -308,13 +308,23 @@ export class TaskRun {
     this.profile = sanitizeProfileName(task.spec.profile ?? "default");
     const sameProfile = source !== undefined && sanitizeProfileName(source.spec.profile ?? "default") === this.profile;
     this.browserSession = sameProfile && continued?.browserSession ? continued.browserSession : `pc-${this.taskId}`;
-    this.env = await deps.browserFactory({ taskId: this.taskId, spec: task.spec, rpc: { endpoint: rpc.endpoint, token }, taskDir, session: this.browserSession, log });
+    const env = await deps.browserFactory({ taskId: this.taskId, spec: task.spec, rpc: { endpoint: rpc.endpoint, token }, taskDir, session: this.browserSession, log });
     // The factory does not start Chromium (agent-browser starts it on the first command), so the profile is freed
     // or the parked browser handed over only now, against the mode this run's browser really has: a headed run
     // never inherits a headless browser (or the reverse), so ask_human and the captcha fallback describe it right.
     // If the factory threw, a parked browser stays parked and tracked, and is closed when it expires.
-    const want = sourceId && sameProfile ? { session: this.browserSession, taskId: sourceId, ...(this.env.headless !== undefined ? { headless: this.env.headless } : {}) } : undefined;
-    const handover = await this.host.browsers?.take(this.profile, want);
+    const want = sourceId && sameProfile ? { session: this.browserSession, taskId: sourceId, ...(env.headless !== undefined ? { headless: env.headless } : {}) } : undefined;
+    let handover: BrowserEnvironment | undefined;
+    try {
+      handover = await this.host.browsers?.take(this.profile, want);
+    } catch (err) {
+      // The profile is still held (a browser that could not be closed): this run must not touch it. The unused
+      // environment is discarded without a single browser command (one would start Chromium on that profile),
+      // and is never published to cleanup, which would read its URL and park it.
+      await env.detach?.().catch(() => undefined);
+      throw err;
+    }
+    this.env = env;
     if (handover) {
       await handover.detach?.().catch((err: unknown) => this.logger.debug("parked browser detach failed", { error: errorMessage(err) }));
       log("info", "browser: continuing in the browser the earlier task left open");
