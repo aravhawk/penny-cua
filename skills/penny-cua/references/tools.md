@@ -23,8 +23,8 @@ Starts a task and returns the task view. Without `wait` it returns at once with 
 | `outputSchema` | JSON Schema object | `result.data` should match it. `finish_task` rejects a non-matching `success` a few times, then accepts it with a warning. |
 | `callbackUrl` | URL | Webhook for `task.finished` and `task.waiting_input`. |
 | `headless` | boolean | Overrides `browser.headless`. |
-| `allowedDomains` | string[] (max 50) | Restricts navigation to these domains (agent-browser `--allowed-domains`). |
-| `resumeFrom` | task id | Continues that task's agent session. The new prompt is the next instruction. |
+| `allowedDomains` | string[] (max 50) | Restricts navigation to these domains and their subdomains. penny-cua enforces it, so it works with any `profile`. |
+| `resumeFrom` | task id | Continues that task's agent session and browser (same tab and page). The new prompt is the next instruction. |
 | `scheduleHint` | `now` or `off_peak` | `off_peak` defers the start only when `schedule.offPeak.mode` is `defer`. |
 | `wait` | seconds, 0 up to the cap (90, or less when `server.requestTimeoutMs` is low) | Long-polls until the task finishes or asks a question. |
 

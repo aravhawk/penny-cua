@@ -44,3 +44,22 @@ describe("AgentBrowserDriver secrets and screenshots", () => {
     expect(calls).toEqual(["agent_browser_eval", "agent_browser_screenshot", "agent_browser_eval"]);
   });
 });
+
+describe("AgentBrowserDriver.close", () => {
+  const withResult = (result: object) =>
+    new AgentBrowserDriver({ binary: { command: "x", args: [], source: "path" }, configFile: "c", env: {}, exec: async () => result as never });
+
+  it("resolves when agent-browser reports the browser closed, or none running", async () => {
+    await expect(withResult({ content: [{ type: "text", text: "{}" }], structuredContent: { response: { success: true, data: { closed: true } } } }).close()).resolves.toBeUndefined();
+  });
+
+  it("rejects when agent-browser reports an error, so the profile is not treated as free", async () => {
+    await expect(withResult({ isError: true, content: [{ type: "text", text: "close failed" }] }).close()).rejects.toThrow(/close failed/);
+    await expect(withResult({ content: [{ type: "text", text: "daemon busy" }], structuredContent: { response: { success: false, error: "daemon busy" } } }).close()).rejects.toThrow(/daemon busy/);
+  });
+
+  it("rejects when agent-browser does not answer in time", async () => {
+    const hung = new AgentBrowserDriver({ binary: { command: process.execPath, args: ["-e", "setTimeout(() => {}, 30000)", "--"], source: "path" }, configFile: "c", env: {}, timeoutMs: 300 });
+    await expect(hung.close()).rejects.toThrow(/timed out/);
+  });
+});

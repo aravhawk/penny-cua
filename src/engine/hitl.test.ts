@@ -55,6 +55,22 @@ describe("HitlBroker", () => {
     expect(broker.pendingQuestion("task_1")).toBeUndefined();
   });
 
+  it("says so in the task's events when a question expires, and stays parked until then", async () => {
+    const { task, events, broker } = setup(4 * 3600);
+    const pending = broker.ask("task_1", { kind: "code", prompt: "SMS code?" });
+    const assertion = expect(pending).rejects.toBeInstanceOf(QuestionTimeoutError);
+    // 30 minutes (the old default) is nowhere near the end of the wait: the task is still parked.
+    await vi.advanceTimersByTimeAsync(31 * 60_000);
+    expect(task.status).toBe("waiting_input");
+    expect(events.filter((e) => e.type === "log")).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(4 * 3600_000);
+    await assertion;
+    const expiry = events.find((e) => e.type === "log");
+    expect(expiry).toMatchObject({ type: "log", level: "warn" });
+    expect(expiry?.type === "log" ? expiry.text : "").toMatch(/expired after 14400s without an answer.*limits\.questionTimeoutSec/);
+    expect(task.status).toBe("running");
+  });
+
   it("honours a per-question timeout and attaches a screenshot", async () => {
     const { asked, broker } = setup(600);
     const pending = broker.ask("task_1", { kind: "approval", prompt: "Tap yes", timeoutSec: 5, includeScreenshot: true });

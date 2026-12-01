@@ -9,6 +9,8 @@ const REDACTED = "[REDACTED]";
  */
 export class SecretRedactor implements Redactor {
   private values = new Set<string>();
+  /** Each registered form (encoded or not) to the value it was registered as. */
+  private readonly origins = new Map<string, string>();
   private sorted: string[] = [];
 
   add(secret: string): void {
@@ -24,6 +26,7 @@ export class SecretRedactor implements Redactor {
     for (const form of forms) {
       if (form.length >= MIN_SECRET_LENGTH && !this.values.has(form)) {
         this.values.add(form);
+        this.origins.set(form, secret);
         changed = true;
       }
     }
@@ -38,6 +41,12 @@ export class SecretRedactor implements Redactor {
     return out;
   }
 
+  /** The values, as registered, any of whose forms occur in `text` (registering them again restores every form). */
+  matches(text: string): string[] {
+    const found = this.sorted.filter((v) => text.includes(v)).map((v) => this.origins.get(v) ?? v);
+    return [...new Set(found)];
+  }
+
   redactValue<T>(value: T): T {
     if (typeof value === "string") return this.redact(value) as T;
     if (Array.isArray(value)) return value.map((v) => this.redactValue(v)) as T;
@@ -48,4 +57,41 @@ export class SecretRedactor implements Redactor {
     }
     return value;
   }
+}
+
+/**
+ * A recorded secret and, when it is a percent-encoded spelling (older records stored the form that matched rather
+ * than the value registered), its decoded value, so registering both restores every form.
+ */
+export function recordedForms(value: string): string[] {
+  try {
+    const decoded = decodeURIComponent(value);
+    return decoded === value ? [value] : [value, decoded];
+  } catch {
+    return [value];
+  }
+}
+
+/**
+ * The values `redacted` masked in `raw`: what stands where each `[REDACTED]` marker is, found by walking the
+ * literal text between markers through `raw`. Adjacent markers come back as one value. Returns [] when `redacted`
+ * is not a redaction of `raw`.
+ */
+export function maskedValues(raw: string, redacted: string): string[] {
+  const pieces = redacted.split(REDACTED);
+  if (pieces.length < 2) return [];
+  const first = pieces[0] ?? "";
+  if (!raw.startsWith(first)) return [];
+  const values: string[] = [];
+  let at = first.length;
+  for (let i = 1; i < pieces.length; i++) {
+    const piece = pieces[i] ?? "";
+    const last = i === pieces.length - 1;
+    if (!last && piece === "") continue;
+    const end = last ? (raw.endsWith(piece) && raw.length - piece.length > at ? raw.length - piece.length : -1) : raw.indexOf(piece, at + 1);
+    if (end < 0) return values;
+    if (end > at) values.push(raw.slice(at, end));
+    at = end + piece.length;
+  }
+  return values;
 }

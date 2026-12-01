@@ -129,8 +129,16 @@ export class AgentBrowserDriver implements BrowserDriver {
     return this.text("agent_browser_get_text", { selector });
   }
 
-  /** Close this session's browser (best effort). */
+  async open(url: string): Promise<void> {
+    await this.call("agent_browser_open", { url });
+  }
+
+  /**
+   * Close this session's browser. Rejects when agent-browser reports an error or does not answer in time, so
+   * the caller keeps treating the profile as held (a Chromium that is still running still has it locked).
+   * With no browser running, agent-browser reports success.
+   */
   async close(): Promise<void> {
-    await this.run("agent_browser_close", {}).catch(() => undefined);
+    await this.call("agent_browser_close", {});
   }
 }

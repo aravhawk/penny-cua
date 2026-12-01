@@ -239,6 +239,15 @@ describe("engine API validation", () => {
     expect(await h.engine.getTask("task_missing")).toBeUndefined();
   });
 
+  it("refuses an allowedDomains list with an entry that is not a host, rather than running the task unrestricted", async () => {
+    const h = harness({ script: { turns: [] } });
+    await expect(h.engine.startTask({ prompt: "x", allowedDomains: ["not a host"] })).rejects.toThrow(/allowedDomains entries must be host names/);
+    await expect(h.engine.startTask({ prompt: "x", allowedDomains: ["shop.example.test", "*"] })).rejects.toThrow(/allowedDomains/);
+    await expect(h.engine.startTask({ prompt: "x", allowedDomains: [""] })).rejects.toThrow(/allowedDomains/);
+    await expect(h.engine.startTask({ prompt: "x", allowedDomains: "shop.example.test" as unknown as string[] })).rejects.toThrow(/allowedDomains must be a list/);
+    expect(await h.engine.listTasks()).toHaveLength(0);
+  });
+
   it("appends steering messages to queued tasks and rejects them for finished ones", async () => {
     const h = harness({ script: { turns: [[{ hang: true }]] }, config: { limits: { maxConcurrent: 1 } } });
     const first = await h.engine.startTask({ prompt: "first" });

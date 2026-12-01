@@ -7,7 +7,8 @@ import type { ResolvedBinary } from "./binary.js";
 import { captureAnnotated, type Shot } from "../vision/capture.js";
 import { PageWatch, type Hint } from "../vision/watch.js";
 import type { StuckReason } from "../vision/triggers.js";
-import { BATCH_TOOL, BATCH_TOOLS, describeChange, FORM_TOOL, pageUrl, runBatch, runFillForm, type SnapshotMemory } from "./batch.js";
+import { BATCH_TOOL, BATCH_TOOLS, describeChange, FORM_TOOL, pageUrl, runBatch, runFillForm, type SnapshotMemory, type UpstreamCall } from "./batch.js";
+import { NavigationGuard } from "./domains.js";
 import { allowedArguments, compactSnapshot, leanTools } from "./lean.js";
 import { VERSION } from "../version.js";
 
@@ -102,36 +103,68 @@ export interface ProxyOptions {
   lean?: boolean;
   /** Longest text result handed to the agent; 0 disables the cap. */
   maxOutputChars?: number;
+  /** The task's allowlist (normalized hosts), or undefined for none. A list, even an empty one, is enforced. */
+  allowedDomains?: readonly string[];
 }
 
 /**
- * MCP stdio server that fronts `agent-browser mcp` and scrubs secret values from every tool
- * result, so the agent cannot read back a filled password via eval/get_value/snapshots.
+ * Under an allowlist, the only tools and arguments the agent may use, in either tool set. Everything else is
+ * refused or dropped: `session`, `relaunch`, `extraArgs`, `headed`, `restore`, `capture`, `allowedDomains`,
+ * `webgpu`/`webmcp`, screenshot paths and `close {all}` would reach another browser session or its saved state,
+ * relaunch the browser, or change the policy, and the flow tools fetch over HTTP outside the page the guard
+ * checks.
  */
-export async function runBrowserProxy(opts: ProxyOptions): Promise<void> {
-  const client = new Client({ name: "penny-cua-browser-proxy", version: VERSION });
-  const transport = new StdioClientTransport({
-    command: opts.upstream.command,
-    args: [...opts.upstream.args, ...opts.upstreamArgs],
-    env: process.env as Record<string, string>,
-    stderr: "inherit",
-  });
-  await client.connect(transport);
-  const tools: Tool[] = [];
-  let cursor: string | undefined;
-  do {
-    const page = await client.listTools(cursor ? { cursor } : {});
-    tools.push(...page.tools);
-    cursor = page.nextCursor;
-  } while (cursor);
+const GUARDED_ARGUMENTS: Record<string, readonly string[]> = {
+  agent_browser_open: ["url", "timeoutMs"],
+  agent_browser_read: ["url", "filter", "llms", "outline", "raw", "readTimeoutMs", "requireMd", "timeoutMs"],
+  agent_browser_snapshot: ["compact", "delta", "depth", "full", "includeUrls", "interactive", "selector"],
+  agent_browser_click: ["button", "human", "modifiers", "newTab", "selector"],
+  agent_browser_dblclick: ["selector", "human"],
+  agent_browser_fill: ["selector", "text"],
+  agent_browser_type: ["clear", "delayMs", "selector", "text"],
+  agent_browser_press: ["key"],
+  agent_browser_check: ["selector"],
+  agent_browser_uncheck: ["selector"],
+  agent_browser_select: ["by", "selector", "values"],
+  agent_browser_scroll: ["amount", "direction", "selector"],
+  agent_browser_wait_ms: ["ms", "timeoutMs"],
+  agent_browser_wait_for_selector: ["selector", "state", "timeoutMs", "waitTimeoutMs"],
+  agent_browser_wait_for_text: ["text", "timeoutMs", "waitTimeoutMs"],
+  agent_browser_wait_for_load: ["state", "timeoutMs", "waitTimeoutMs"],
+  agent_browser_screenshot: ["annotate", "format", "fullPage", "ifChanged", "quality", "selector", "threshold"],
+  agent_browser_get_text: ["selector"],
+  agent_browser_get_url: [],
+  agent_browser_get_title: [],
+  agent_browser_eval: ["script", "timeoutMs"],
+  agent_browser_close: [],
+  agent_browser_back: ["timeoutMs"],
+  agent_browser_forward: ["timeoutMs"],
+  agent_browser_reload: ["timeoutMs"],
+  agent_browser_tab_new: ["url", "label", "timeoutMs"],
+  agent_browser_tab_list: [],
+  agent_browser_tab_switch: ["tab"],
+  agent_browser_tab_close: ["tab"],
+  [BATCH_TOOL]: ["actions"],
+  [FORM_TOOL]: ["fields", "submit"],
+};
 
+/** `call` behind `guard` (see {@link NavigationGuard}); `call` itself when the task has no allowlist. */
+export function guardedCall(call: UpstreamCall, guard: NavigationGuard): UpstreamCall {
+  if (!guard.active) return call;
+  return (name, args) => guard.run(name, args, () => call(name, args));
+}
+
+export type HandlerOptions = Pick<ProxyOptions, "redact" | "onActions" | "vision" | "lean" | "maxOutputChars" | "allowedDomains">;
+
+/**
+ * The proxy's tools/call handler: allowedDomains guard, batches and forms, lean argument filtering, redaction,
+ * snapshot diffs, vision hints and output caps, in front of `rawCall` (one agent-browser tool call).
+ */
+export function createCallHandler(opts: HandlerOptions, rawCall: UpstreamCall): (name: string, given: Record<string, unknown> | undefined) => Promise<CallToolResult> {
   const lean = opts.lean !== false;
-  const surface = lean ? leanTools(tools) : { tools: [...tools, ...BATCH_TOOLS], instructions: client.getInstructions() };
   const memory: SnapshotMemory = {};
-  const upstreamCall = async (name: string, args: Record<string, unknown>): Promise<CallToolResult> => {
-    const humanize = opts.humanize && (name === "agent_browser_click" || name === "agent_browser_dblclick");
-    return (await client.callTool({ name, arguments: humanize ? { human: true, ...args } : args })) as CallToolResult;
-  };
+  const guard = new NavigationGuard(opts.allowedDomains, rawCall);
+  const upstreamCall = guardedCall(rawCall, guard);
   const maxChars = opts.maxOutputChars ?? 0;
   const vision = opts.vision;
   const watch = vision
@@ -155,11 +188,19 @@ export async function runBrowserProxy(opts: ProxyOptions): Promise<void> {
     return { ...result, content };
   };
   const textOf = (result: CallToolResult): string => result.content.map((part) => (part.type === "text" ? part.text : "")).join("\n").trim();
-  const server = new Server({ name: "browser", version: VERSION }, { capabilities: { tools: {} }, ...(surface.instructions ? { instructions: surface.instructions } : {}) });
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: surface.tools }));
-  server.setRequestHandler(CallToolRequestSchema, async (req) => {
-    const { name, arguments: given } = req.params;
+  return async (name, given) => {
     let args: Record<string, unknown> = given ?? {};
+    // Under an allowlist the agent may only drive this task's own browser session, through the tools and
+    // arguments the guard understands: in the full tool set every tool takes `session`, and some take
+    // `restore`, `all` or similar, which would reach another browser or bypass the page check.
+    if (guard.active) {
+      const permitted = GUARDED_ARGUMENTS[name];
+      if (!permitted) return { isError: true, content: [{ type: "text", text: `${name} is not available while this task has allowedDomains` }] };
+      args = Object.fromEntries(Object.entries(args).filter(([key]) => permitted.includes(key)));
+    }
+    // Checked whole before anything runs: a batch whose later step opens a disallowed site must not run its earlier steps.
+    const refused = guard.check(name, args);
+    if (refused) return redactResult(refused, opts.redact);
     if (name === BATCH_TOOL || name === FORM_TOOL) {
       let refusal: Hint | undefined;
       const outcome = await (name === BATCH_TOOL ? runBatch : runFillForm)(args, upstreamCall, memory, {
@@ -203,7 +244,39 @@ export async function runBrowserProxy(opts: ProxyOptions): Promise<void> {
     const hint = await watch?.after(name, args, redacted, page ?? memory.last);
     const out = truncateResult(shaped, maxChars);
     return withHint(out, hint);
+  };
+}
+
+/**
+ * MCP stdio server that fronts `agent-browser mcp` and scrubs secret values from every tool
+ * result, so the agent cannot read back a filled password via eval/get_value/snapshots.
+ */
+export async function runBrowserProxy(opts: ProxyOptions): Promise<void> {
+  const client = new Client({ name: "penny-cua-browser-proxy", version: VERSION });
+  const transport = new StdioClientTransport({
+    command: opts.upstream.command,
+    args: [...opts.upstream.args, ...opts.upstreamArgs],
+    env: process.env as Record<string, string>,
+    stderr: "inherit",
   });
+  await client.connect(transport);
+  const tools: Tool[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await client.listTools(cursor ? { cursor } : {});
+    tools.push(...page.tools);
+    cursor = page.nextCursor;
+  } while (cursor);
+
+  const surface = opts.lean !== false ? leanTools(tools) : { tools: [...tools, ...BATCH_TOOLS], instructions: client.getInstructions() };
+  const rawCall = async (name: string, args: Record<string, unknown>): Promise<CallToolResult> => {
+    const humanize = opts.humanize && (name === "agent_browser_click" || name === "agent_browser_dblclick");
+    return (await client.callTool({ name, arguments: humanize ? { human: true, ...args } : args })) as CallToolResult;
+  };
+  const handle = createCallHandler(opts, rawCall);
+  const server = new Server({ name: "browser", version: VERSION }, { capabilities: { tools: {} }, ...(surface.instructions ? { instructions: surface.instructions } : {}) });
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: surface.tools }));
+  server.setRequestHandler(CallToolRequestSchema, async (req) => handle(req.params.name, req.params.arguments));
   const stdio = new StdioServerTransport();
   const shutdown = async () => {
     await client.close().catch(() => undefined);

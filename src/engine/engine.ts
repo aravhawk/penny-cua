@@ -1,3 +1,5 @@
+import { allowedDomainsError } from "../browser/domains.js";
+import { sanitizeProfileName } from "../browser/launch.js";
 import { resolveSecretRef } from "../config/load.js";
 import {
   EMPTY_USAGE,
@@ -14,12 +16,14 @@ import {
 } from "../types.js";
 import { ConflictError, errorMessage, InvalidInputError, NotFoundError, PennyError } from "../util/errors.js";
 import { newId } from "../util/ids.js";
+import { maskedValues, recordedForms } from "../util/redact.js";
 import { nowIso } from "../util/time.js";
 import { resolveAgentConfig } from "./acp/presets.js";
 import { EngineBusyError, startControlServer, type ControlServer } from "./control.js";
 import type { EngineDeps } from "./deps.js";
 import { HitlBroker } from "./hitl.js";
 import { SpendLedger } from "./ledger.js";
+import { BrowserParking } from "./parking.js";
 import { TaskRun, type RunHost, type RunOutcome } from "./runner.js";
 import { describeWindow, isPeak, nextOffPeak } from "./schedule.js";
 import { TaskStore } from "./store.js";
@@ -33,9 +37,16 @@ const MAX_PROMPT_CHARS = 50_000;
 const MAX_MESSAGE_CHARS = 8_000;
 
 interface Entry {
+  /** The task as the API shows it (views redact it further). After a restart its prompt is the redacted copy. */
   task: Task;
   run?: TaskRun;
   recovery?: { unansweredQuestion?: string };
+  /** The prompt as written, when `task` holds only the redacted copy (from execution.json after a restart). Runner only. */
+  executionPrompt?: string;
+}
+
+function profileOf(task: Task): string {
+  return sanitizeProfileName(task.spec.profile ?? "default");
 }
 
 /** The engine plus the lifecycle hooks the daemon needs. */
@@ -58,6 +69,7 @@ class TaskEngine implements PennyEngine {
   private readonly store: TaskStore;
   private readonly ledger: SpendLedger;
   private readonly hitl: HitlBroker;
+  private readonly browsers: BrowserParking;
   private readonly webhook: WebhookSender;
   private readonly entries = new Map<string, Entry>();
   private readonly listeners = new Set<(event: TaskEvent) => void>();
@@ -76,6 +88,7 @@ class TaskEngine implements PennyEngine {
     this.store = new TaskStore(deps.paths.tasksDir, deps.redactor);
     this.ledger = new SpendLedger(deps.paths.home, this.now);
     this.rpc = new ToolsRpcServer(deps.logger);
+    this.browsers = new BrowserParking(deps.config.browser.parkSec * 1000, deps.logger);
     this.webhook =
       deps.webhook ??
       createWebhookSender({
@@ -113,9 +126,21 @@ class TaskEngine implements PennyEngine {
       return undefined;
     });
     await this.rpc.start();
+    this.store.reconcileOrphans();
     for (const task of this.store.loadAll()) {
       if (task.spec.callbackSecret) this.deps.redactor.add(task.spec.callbackSecret);
-      this.entries.set(task.id, { task });
+      // task.json holds the redacted prompt and stays the public task; the prompt as written goes to the runner only.
+      const executionPrompt = this.store.recoverExecutionPrompt(task);
+      // A fresh daemon's redactor does not know the values the saved prompt masked (vault values register later):
+      // learn them from the private copy, so nothing the agent echoes back reaches a public field unredacted.
+      if (executionPrompt !== undefined) {
+        // The exact values recorded at save time; a sidecar from before they were recorded falls back to reading
+        // them off the redacted prompt.
+        const recorded = this.store.executionSecrets(task.id);
+        const values = recorded.length > 0 ? recorded.flatMap(recordedForms) : maskedValues(executionPrompt, task.spec.prompt);
+        for (const value of values) this.deps.redactor.add(value);
+      }
+      this.entries.set(task.id, { task, ...(executionPrompt !== undefined ? { executionPrompt } : {}) });
     }
     this.recover();
     for (const notifier of this.deps.notifiers ?? []) {
@@ -137,6 +162,7 @@ class TaskEngine implements PennyEngine {
       new Promise((resolve) => (giveUp = setTimeout(resolve, (this.deps.killGraceMs ?? 4000) + 3000))),
     ]);
     clearTimeout(giveUp);
+    await this.browsers.closeAll();
     for (const notifier of this.deps.notifiers ?? []) await notifier.stop().catch(() => undefined);
     await this.control?.close().catch(() => undefined);
     await this.rpc.stop();
@@ -246,6 +272,7 @@ class TaskEngine implements PennyEngine {
     if (entry.task.status === "queued" || !entry.run) {
       this.update(id, (t) => {
         t.spec = { ...t.spec, prompt: `${t.spec.prompt}\n\nAdditional instruction: ${message}` };
+        if (entry.executionPrompt !== undefined) entry.executionPrompt = `${entry.executionPrompt}\n\nAdditional instruction: ${message}`;
       });
     } else {
       entry.run.enqueueMessage(message);
@@ -354,6 +381,12 @@ class TaskEngine implements PennyEngine {
   private validateSpec(spec: TaskSpec): void {
     if (typeof spec.prompt !== "string" || !spec.prompt.trim()) throw new InvalidInputError("prompt must not be empty");
     if (spec.prompt.length > MAX_PROMPT_CHARS) throw new InvalidInputError(`prompt is longer than ${MAX_PROMPT_CHARS} characters`);
+    if (spec.allowedDomains !== undefined) {
+      if (!Array.isArray(spec.allowedDomains)) throw new InvalidInputError("allowedDomains must be a list of host names");
+      // An allowlist that names no usable host must not quietly become "every site allowed".
+      const problem = allowedDomainsError(spec.allowedDomains);
+      if (problem) throw new InvalidInputError(problem);
+    }
     for (const key of ["maxSteps", "timeoutSec", "budgetUsd"] as const) {
       const value = spec[key];
       if (value !== undefined && !(typeof value === "number" && value > 0)) throw new InvalidInputError(`${key} must be a positive number`);
@@ -389,7 +422,7 @@ class TaskEngine implements PennyEngine {
     const entry = this.require(id);
     const before = entry.task.status;
     mutate(entry.task);
-    this.store.save(entry.task);
+    this.store.save(entry.task, entry.executionPrompt);
     if (entry.task.status !== before) {
       const { status, error } = entry.task;
       this.emit(id, { type: "status", status, ...(error && isTerminal(status) ? { error } : {}) });
@@ -414,7 +447,11 @@ class TaskEngine implements PennyEngine {
     clearTimeout(this.pumpTimer);
     const maxConcurrent = this.deps.config.limits.maxConcurrent;
     const nowMs = this.now().getTime();
-    let running = [...this.entries.values()].filter((e) => e.run).length;
+    const active = [...this.entries.values()].filter((e) => e.run);
+    let running = active.length;
+    // A Chromium profile can be open in only one browser, so tasks on the same profile run one after another
+    // (a continuation then takes over the browser its source task parked).
+    const busyProfiles = new Set(active.map((e) => profileOf(e.task)));
     let nextWake = Infinity;
     const queued = [...this.entries.values()].filter((e) => e.task.status === "queued" && !e.run).sort((a, b) => a.task.createdAt.localeCompare(b.task.createdAt));
     for (const entry of queued) {
@@ -424,6 +461,9 @@ class TaskEngine implements PennyEngine {
         continue;
       }
       if (running >= maxConcurrent) break;
+      const profile = profileOf(entry.task);
+      if (busyProfiles.has(profile)) continue;
+      busyProfiles.add(profile);
       running += 1;
       this.launch(entry);
     }
@@ -440,11 +480,12 @@ class TaskEngine implements PennyEngine {
       rpc: this.rpc,
       hitl: this.hitl,
       ledger: this.ledger,
+      browsers: this.browsers,
       getTask: (id) => this.entries.get(id)?.task,
       update: (id, mutate) => this.update(id, mutate),
       emit: (id, body) => this.emit(id, body),
     };
-    const run = new TaskRun(host, entry.task, entry.recovery ? { recovery: entry.recovery } : {});
+    const run = new TaskRun(host, entry.task, { ...(entry.recovery ? { recovery: entry.recovery } : {}), ...(entry.executionPrompt !== undefined ? { prompt: entry.executionPrompt } : {}) });
     entry.run = run;
     entry.recovery = undefined;
     this.update(entry.task.id, (t) => {

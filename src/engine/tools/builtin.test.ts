@@ -9,6 +9,7 @@ function setup(spec: TaskSpec = { prompt: "p" }, ask: (q: NewQuestion) => Promis
   const finished: TaskResult[] = [];
   const progress: string[] = [];
   const ctx = {
+    config: { limits: { questionTimeoutSec: 30 } },
     ask,
     log: (_l: string, t: string) => void logs.push(t),
     browser: { screenshot: async () => Buffer.from("png") },

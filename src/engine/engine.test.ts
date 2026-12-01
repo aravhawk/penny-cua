@@ -56,16 +56,16 @@ describe("engine happy path", () => {
   });
 
   it("fails, never succeeds, when the agent ends every turn without calling finish_task", async () => {
-    const h = harness({ script: { turns: [[{ say: "I still need the titles, so I will run one more eval and then call finish_task." }], [{ say: "Working on it." }], [{ say: "Still thinking." }]] } });
+    const h = harness({ script: { turns: [[{ say: "I still need the titles, so I will run one more eval and then call finish_task." }], [{ say: "Working on it." }], [{ say: "Almost there." }], [{ say: "Still thinking." }]] } });
     const task = await h.run();
     expect(task.status).toBe("failed");
     expect(task.result?.outcome).toBe("failure");
     expect(task.error).toMatch(/agent stopped without finishing/);
     expect(task.result?.summary).toContain("Still thinking.");
     const prompts = h.mockLog().filter((e) => e.type === "prompt");
-    expect(prompts).toHaveLength(3);
+    expect(prompts).toHaveLength(4);
     expect(String(prompts[1]?.["text"])).toContain("finish_task");
-    expect(String(prompts[2]?.["text"])).toContain("Final reminder");
+    expect(String(prompts[3]?.["text"])).toContain("Final reminder");
   });
 
   it("lets the agent keep working after a reminder and finish in the same session", async () => {

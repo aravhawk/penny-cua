@@ -1,10 +1,11 @@
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join, posix, resolve, sep } from "node:path";
-import { EMPTY_USAGE, type ArtifactRef, type Redactor, type Task, type TaskEvent, type TaskEventBody } from "../types.js";
+import { EMPTY_USAGE, isTerminal, type ArtifactRef, type Redactor, type Task, type TaskEvent, type TaskEventBody } from "../types.js";
 import { newId } from "../util/ids.js";
 import { nowIso } from "../util/time.js";
 import { readJsonFile, writeFileAtomic, writeJsonFile } from "../util/fs.js";
 import { NotFoundError } from "../util/errors.js";
+import { recordedForms } from "../util/redact.js";
 
 const MAX_ARTIFACT_BYTES = 64 * 1024 * 1024;
 
@@ -25,6 +26,10 @@ export interface TaskRuntimeState {
   /** Cumulative session cost last reported by the agent (USD). */
   sessionCostUsd?: number;
   recoveries?: number;
+  /** agent-browser session the task's browser ran in; a task that continues this one reuses it. */
+  browserSession?: string;
+  /** Page the browser was on when the task stopped, to reopen when a continuation finds a fresh browser. */
+  lastUrl?: string;
 }
 
 export interface NewArtifact {
@@ -34,6 +39,7 @@ export interface NewArtifact {
   data: Buffer | string;
 }
 
+const EXECUTION_FILE = "execution.json";
 const TEXT_MIME = /^(text\/|application\/(json|xml|x-ndjson|yaml))/;
 
 export function safeFileName(name: string): string {
@@ -88,12 +94,100 @@ export class TaskStore {
     return existsSync(file) ? readTask(file) : undefined;
   }
 
-  /** Writes task.json redacted, except the callback secret, which later webhook deliveries sign with. */
-  save(task: Task): void {
-    mkdirSync(this.taskDir(task.id), { recursive: true, mode: 0o700 });
+  /**
+   * Writes task.json redacted, except the callback secret, which later webhook deliveries sign with.
+   *
+   * `executionPrompt` is the prompt the agent must get (the task object may hold only the redacted copy after a
+   * restart). While the task can still run and that prompt differs from the redacted one, it is kept as written
+   * in `execution.json` (0600, like task.json, in the 0700 task directory) together with the redacted form it
+   * belongs to; task.json, the API and the CLI only ever see the redacted copy. Writes are ordered so that an
+   * interruption at any point is recoverable by {@link recoverExecutionPrompt}: execution.json is written before
+   * task.json, and removed only after task.json is written.
+   */
+  save(task: Task, executionPrompt: string = task.spec.prompt): void {
+    const dir = this.taskDir(task.id);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
     const { callbackSecret, ...spec } = task.spec;
     const stored = this.redactor.redactValue({ ...task, spec });
-    writeJsonFile(join(this.taskDir(task.id), "task.json"), callbackSecret ? { ...stored, spec: { ...stored.spec, callbackSecret } } : stored);
+    const execution = join(dir, EXECUTION_FILE);
+    const publicTask = callbackSecret ? { ...stored, spec: { ...stored.spec, callbackSecret } } : stored;
+    const keep = !isTerminal(task.status) && executionPrompt !== stored.spec.prompt;
+    // The sidecar also carries the task.json it precedes, so a crash before the very first task.json is recoverable.
+    // The exact registered values the prompt holds go with it, so a restarted daemon (whose redactor starts empty)
+    // can register them before anything the agent says reaches a public field; they cannot be recovered from the
+    // redacted text when two are adjacent or one contains the text between markers.
+    // Values already recorded and still in the prompt are kept even if this redactor does not know them (yet).
+    const recorded = keep && existsSync(execution) ? this.recordedSecrets(execution).filter((v) => executionPrompt.includes(v)) : [];
+    const secrets = keep ? [...new Set([...(this.redactor.matches?.(executionPrompt) ?? []), ...recorded])] : [];
+    if (keep) writeJsonFile(execution, { prompt: executionPrompt, public: stored.spec.prompt, task: publicTask, secrets });
+    writeJsonFile(join(dir, "task.json"), publicTask);
+    if (!keep) rmSync(execution, { force: true });
+  }
+
+  /**
+   * At engine start, before {@link loadAll}: a task directory with execution.json but no task.json is a save cut
+   * short before its first task.json. The task.json it carries is written out so the task runs; a sidecar that
+   * carries none (or a broken one) is removed, so a raw prompt never sits on disk with no task to own it. A
+   * sidecar's atomic-write temporary file (`execution.json.<hex>.tmp`, left when a write died before its rename)
+   * is removed everywhere: it holds a raw prompt that nothing reads.
+   */
+  reconcileOrphans(): void {
+    if (!existsSync(this.tasksDir)) return;
+    for (const entry of readdirSync(this.tasksDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const dir = join(this.tasksDir, entry.name);
+      for (const file of readdirSync(dir)) if (file.startsWith(`${EXECUTION_FILE}.`) && file.endsWith(".tmp")) rmSync(join(dir, file), { force: true });
+      const sidecar = join(dir, EXECUTION_FILE);
+      if (existsSync(join(dir, "task.json")) || !existsSync(sidecar)) continue;
+      let task: unknown;
+      try {
+        task = (JSON.parse(readFileSync(sidecar, "utf8")) as { task?: unknown }).task;
+      } catch {
+        task = undefined;
+      }
+      const valid = typeof task === "object" && task !== null && (task as Task).id === entry.name && typeof (task as Task).spec?.prompt === "string" && typeof (task as Task).status === "string";
+      if (valid && !isTerminal((task as Task).status)) writeJsonFile(join(dir, "task.json"), task);
+      else rmSync(sidecar, { force: true });
+    }
+  }
+
+  /** The registered values recorded with a task's private prompt (engine start only), to register again before it runs. */
+  executionSecrets(id: string): string[] {
+    return this.recordedSecrets(join(this.taskDir(id), EXECUTION_FILE));
+  }
+
+  private recordedSecrets(file: string): string[] {
+    let secrets: unknown;
+    try {
+      secrets = readJsonFile<{ secrets?: unknown }>(file, {}).secrets;
+    } catch {
+      return [];
+    }
+    return Array.isArray(secrets) ? secrets.filter((s): s is string => typeof s === "string") : [];
+  }
+
+  /**
+   * At engine start: the prompt as written for `task` (engine use only, never for views), after reconciling an
+   * interrupted {@link save}. A task that has ended loses its execution.json. When execution.json is newer than
+   * task.json (the save stopped between the two writes), task.json is brought up to the redacted prompt it
+   * recorded. Returns undefined when there is no private copy.
+   */
+  recoverExecutionPrompt(task: Task): string | undefined {
+    const file = join(this.taskDir(task.id), EXECUTION_FILE);
+    if (!existsSync(file)) return undefined;
+    const record = readJsonFile<{ prompt?: unknown; public?: unknown }>(file, {});
+    if (isTerminal(task.status) || typeof record.prompt !== "string") {
+      rmSync(file, { force: true });
+      return undefined;
+    }
+    if (typeof record.public === "string" && record.public !== task.spec.prompt) {
+      // Register the recorded values before the repair save: a fresh daemon's redactor does not know them yet, and
+      // the save redacts task.json and records the sidecar's values from what this redactor matches.
+      for (const value of this.recordedSecrets(file)) for (const form of recordedForms(value)) this.redactor.add(form);
+      task.spec = { ...task.spec, prompt: record.public };
+      this.save(task, record.prompt);
+    }
+    return record.prompt;
   }
 
   readRuntime(id: string): TaskRuntimeState {

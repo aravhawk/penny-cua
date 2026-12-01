@@ -63,8 +63,8 @@ const limitsConfig = z.object({
   maxQueued: z.number().int().min(1).default(50),
   maxSteps: z.number().int().min(1).default(80),
   timeoutSec: z.number().int().min(10).default(1200),
-  /** Max wall time a task may sit in waiting_input before failing. */
-  questionTimeoutSec: z.number().int().min(10).default(1800),
+  /** How long a question waits for a human before the agent is told nobody answered (4 h). The task stays parked, browser open, until then; an agent may ask for longer, never shorter. */
+  questionTimeoutSec: z.number().int().min(10).default(14_400),
   /** Per-task default USD cap. Undefined = no cap. */
   budgetUsd: z.number().positive().optional(),
   /** Rolling daily USD cap across all tasks. */
@@ -91,6 +91,8 @@ const browserConfig = z.object({
   tools: z.enum(["lean", "full"]).default("lean"),
   /** Longest text result a browser tool hands the agent, in characters (0 = no cap). */
   maxOutputChars: z.number().int().min(0).default(6_000),
+  /** Keep a finished task's browser open this long, so resumeFrom continues on the same page (0 closes it at once). */
+  parkSec: z.number().int().min(0).default(1800),
   proxy: z.string().optional(),
 });
 

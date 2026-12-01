@@ -144,6 +144,11 @@ export class HitlBroker {
         const open = this.pending.get(taskId);
         if (!open || open.question.id !== question.id) return;
         this.settle(taskId, open);
+        this.host.emit(taskId, {
+          type: "log",
+          level: "warn",
+          text: `question ${question.id} expired after ${timeoutSec}s without an answer; the agent was told to go on without it (raise limits.questionTimeoutSec to wait longer)`,
+        });
         this.resume(taskId, open);
         reject(new QuestionTimeoutError(timeoutSec));
       }, timeoutSec * 1000);

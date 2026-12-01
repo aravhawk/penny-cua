@@ -141,7 +141,9 @@ export function createCaptchaTools(ctx: RunnerContext, rawDeps: IdentityDeps = {
         notes.push("full-page Cloudflare challenge: tokens cannot be injected");
       }
 
-      if (cfg.hitlFallback) {
+      if (cfg.hitlFallback && ctx.headless) {
+        notes.push("the browser runs headless, so a person cannot solve it by hand");
+      } else if (cfg.hitlFallback) {
         try {
           const answer = await ctx.ask({
             kind: "approval",

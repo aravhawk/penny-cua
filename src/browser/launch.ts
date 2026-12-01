@@ -47,6 +47,14 @@ export interface LaunchPlan {
   profileDir: string;
 }
 
+/**
+ * agent-browser closes a session's browser after this long without commands. It must outlast a parked browser
+ * (browser.parkSec); while a question is open the daemon keeps the browser awake itself.
+ */
+export function idleTimeout(parkSec: number): string {
+  return `${Math.max(30, Math.ceil(parkSec / 60) + 5)}m`;
+}
+
 export function sanitizeProfileName(name: string): string {
   const clean = name.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64);
   return clean || "default";
@@ -64,14 +72,14 @@ export function planLaunch(config: Config, spec: TaskSpec, opts: { profilesDir: 
     headed: !headless,
     profile: profileDir,
     args: args.join(","),
-    idleTimeout: "30m",
+    idleTimeout: idleTimeout(b.parkSec),
   };
   if (executablePath) cfg["executablePath"] = executablePath;
   if (userAgent) cfg["userAgent"] = userAgent;
   if (b.proxy) cfg["proxy"] = b.proxy;
-  const domains = spec.allowedDomains?.length ? spec.allowedDomains.join(",") : undefined;
+  // allowedDomains is enforced by penny-cua's browser proxy (src/browser/domains.ts), not agent-browser's
+  // --allowed-domains, which refuses to launch with a persistent --profile (and every task has one).
   const env: Record<string, string> = { ...mode.env, AGENT_BROWSER_SESSION: opts.session, AGENT_BROWSER_NO_VERSION_CHECK: "1" };
-  if (domains) env["AGENT_BROWSER_ALLOWED_DOMAINS"] = domains;
   if (b.display && !headless) env["DISPLAY"] = b.display;
   return { config: cfg, env, executablePath, headless, profileDir };
 }
