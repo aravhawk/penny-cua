@@ -4,3 +4,7 @@ allowBuilds:
   agent-browser: true
   agent-desktop: true
   esbuild: true
+
+# Security pins for transitive dependencies (GHSA-w3gc-668g-rf8f: cross-spawn <7.1.1).
+overrides:
+  cross-spawn: 7.1.2
