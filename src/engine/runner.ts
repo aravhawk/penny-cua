@@ -21,7 +21,7 @@ import { errorMessage } from "../util/errors.js";
 import type { Logger } from "../util/logger.js";
 import { AcpConnection, AgentProcessError } from "./acp/client.js";
 import { VisionHelper } from "../vision/helper.js";
-import { guardScreenshots, isUrlAllowed, parseAllowedDomains } from "../browser/domains.js";
+import { domainPolicy, guardScreenshots, policyAllows } from "../browser/domains.js";
 import { sanitizeProfileName } from "../browser/launch.js";
 import { resolveAgentConfig } from "./acp/presets.js";
 import { UsageMeter } from "./acp/usage.js";
@@ -482,7 +482,7 @@ export class TaskRun {
     const current = (await driver.url().catch(() => "")).trim();
     if (!BLANK_PAGE.test(current)) return;
     if (!driver.open || !resumableUrl(lastUrl, (t) => this.redactor.redact(t))) return;
-    if (spec.allowedDomains?.length && !isUrlAllowed(lastUrl, parseAllowedDomains(spec.allowedDomains))) return;
+    if (!/^https?:\/\//i.test(lastUrl) || !policyAllows(lastUrl, domainPolicy(spec.allowedDomains))) return;
     try {
       await driver.open(lastUrl);
       this.host.emit(this.taskId, { type: "log", level: "info", text: `browser: reopened ${this.redactor.redact(lastUrl).slice(0, 300)}, where the earlier run stopped` });
@@ -499,11 +499,11 @@ export class TaskRun {
    */
   private async keepWithinAllowlist(spec: Task["spec"]): Promise<void> {
     const driver = this.env?.driver;
-    if (!driver || !spec.allowedDomains?.length) return;
-    const domains = parseAllowedDomains(spec.allowedDomains);
-    if (isUrlAllowed(await driver.url().catch(() => ""), domains)) return;
+    const domains = domainPolicy(spec.allowedDomains);
+    if (!driver || domains === undefined) return;
+    if (policyAllows(await driver.url().catch(() => ""), domains)) return;
     await driver.open?.("about:blank").catch(() => undefined);
-    if (isUrlAllowed(await driver.url().catch(() => ""), domains)) {
+    if (policyAllows(await driver.url().catch(() => ""), domains)) {
       this.host.emit(this.taskId, { type: "log", level: "info", text: "browser: the page was outside this task's allowedDomains; opened a blank page" });
       return;
     }

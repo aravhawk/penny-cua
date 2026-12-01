@@ -173,6 +173,11 @@ describe("prompt redaction", () => {
       });
     }
 
+    it("keeps the raw value redacted when the prompt held only its percent-encoded form", async () => {
+      const { h, dir } = await coldRun(`Open https://x.example.test/?to=${encodeURIComponent(EMAIL)} and subscribe`, [EMAIL], EMAIL);
+      await expectNowhere(h, dir, EMAIL);
+    });
+
     it("keeps one of two adjacent masked values redacted when the agent echoes it alone", async () => {
       const { h, dir } = await coldRun(`Sign up ${member}${EMAIL} now`, [member, EMAIL], EMAIL);
       await expectNowhere(h, dir, EMAIL);
@@ -182,6 +187,12 @@ describe("prompt redaction", () => {
       const { h, dir } = await coldRun(`Credentials: ${named} ${member} ok`, [named, member], named);
       await expectNowhere(h, dir, named);
     });
+  });
+
+  it("records a matched value as registered, not the encoded form that matched", () => {
+    const redactor = new SecretRedactor();
+    redactor.add(EMAIL);
+    expect(redactor.matches(`to=${encodeURIComponent(EMAIL)}`)).toEqual([EMAIL]);
   });
 
   it("finds the values a redacted prompt masked", () => {

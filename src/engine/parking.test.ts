@@ -827,6 +827,60 @@ describe("the page kept for a continuation", () => {
     }
   }
 
+  {
+    // Synthetic keys: unpadded standard Base64 of MD5('fixture-72'), MD5('fixture-235'), MD5('fixture-325') and of the
+    // first 12 bytes of SHA-256('fixture-2'); each has a "/" that splits it next to short or camel-looking pieces.
+    const unpadded = (alg: string, input: string, bytes?: number): string => {
+      const digest = createHash(alg).update(input).digest();
+      return (bytes ? digest.subarray(0, bytes) : digest).toString("base64").replace(/=+$/, "");
+    };
+    const keys = [unpadded("md5", "fixture-72"), unpadded("md5", "fixture-235"), unpadded("md5", "fixture-325"), unpadded("sha256", "fixture-2", 12)];
+    const uuid = "123e4567-e89b-42d3-a456-426614174000";
+    const base = "https://shop.example.test";
+    for (const [label, path] of [
+      ["a slashed key next to a short piece (MD5 fixture-72)", `/x/${keys[0]}`],
+      ["a slashed key around a one-letter piece (MD5 fixture-235)", `/x/${keys[1]}`],
+      ["a slashed key whose tail reads as camel case (MD5 fixture-325)", `/x/${keys[2]}`],
+      ["a 16-character slashed key (SHA-256 fixture-2, 12 bytes)", `/x/${keys[3]}`],
+      ["a key with an empty segment (//)", "/x/MFk7wb//tPYBodjxmfmNkA"],
+      ["a Metabase public question", `/public/question/${uuid}`],
+      ["a Metabase public card", `/public/card/${uuid}`],
+      ["a Retool embedded public app", `/embedded/public/${uuid}`],
+      ["a public dashboard behind an empty segment", `/public//dashboard/${uuid}`],
+      ["a public dashboard in a hash route under /public/", `/public/#/dashboard/${uuid}`],
+    ] as const) {
+      it(`drops ${label}`, () => {
+        expect(keys.every((k) => k.includes("/"))).toBe(true);
+        expect(resumableUrl(base + path, (t) => t)).toBeUndefined();
+      });
+    }
+
+    it("keeps short readable paths, multi-segment records and camel-case segments", () => {
+      for (const path of ["/a/b/c", "/en-us/products/shoes", "/orders/12345/items/678", "/repos/acme/widgets/commit/abc123def", "/users/jdoe42/myAccount/settings", "/files/a1b2c3/d4e5f6/doc", `/public/records/${uuid}`, "/public/images/logo.png", "/share/photos/summer"]) {
+        expect(resumableUrl(base + path, (t) => t), path).toBe(base + path);
+      }
+    });
+
+    for (const [label, path, needle] of [
+      ["a slashed unpadded Base64 key", `/x/${keys[0]}`, keys[0]?.slice(-12) ?? ""],
+      ["a Metabase public question", `/public/question/${uuid}`, uuid],
+    ] as const) {
+      it(`does not save, reopen or log ${label}`, async () => {
+        const url = base + path;
+        const { factory, launches } = recordingFactory(() => (launches.length === 0 ? url : "about:blank"));
+        const h = harness({ config: { browser: { parkSec: 0 } }, script: { turns: [[finish("done")]] }, deps: { browserFactory: factory } });
+        const a = await h.run();
+        const runtime = readFileSync(join(h.home, "tasks", a.id, "session.json"), "utf8");
+        expect(runtime).not.toContain(needle);
+        expect(JSON.parse(runtime)).not.toHaveProperty("lastUrl");
+        const b = await h.run({ resumeFrom: a.id });
+        expect(b.status).toBe("succeeded");
+        expect(launches[1]?.driver.calls.some((c) => c.method === "open")).toBe(false);
+        for (const id of [a.id, b.id]) expect(readFileSync(join(h.home, "tasks", id, "events.jsonl"), "utf8")).not.toContain(needle);
+      });
+    }
+  }
+
   it("does not save, reopen or log a share link whose fragment is a padded Base64 key", async () => {
     const key = createHash("sha256").update("test").digest("base64");
     const share = `https://shop.example.test/share#${key}`;

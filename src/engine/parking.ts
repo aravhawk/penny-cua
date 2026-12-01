@@ -242,7 +242,9 @@ const SHARE_PARTS = new Set(["share", "shared", "sharing", "link", "shortlink", 
 /** Short share words that count only as a whole segment (`/s/<id>`, `/l/<id>`). */
 const SHARE_WHOLE = new Set(["s", "l"]);
 /** Words that make a share route when they follow a `public` segment (`/public/dashboard/<id>`); `/public/records/<id>` is not one. */
-const PUBLIC_SHARE = new Set(["dashboard", "link", "share", "shared", "embed"]);
+const PUBLIC_SHARE = new Set(["dashboard", "link", "share", "shared", "embed", "embedded", "question", "card"]);
+/** Words that make a share route when a `public` segment follows them (`/embedded/public/<id>`). */
+const EMBED_WORDS = new Set(["embed", "embedded"]);
 
 /** Decode a path segment. Unlike a query, a path keeps `+` as `+`, so a Base64 key's `+` is not read as a space. */
 function decodePath(raw: string): string | undefined {
@@ -269,10 +271,22 @@ function shareWord(raw: string): boolean {
 
 /** Index of the segment that starts a share route (its items follow it), or -1: a share word, or `public` + `dashboard`. */
 function shareIndex(segments: readonly string[]): number {
+  // The next segment that says something; an empty one (`/public//dashboard/<id>`) does not separate words.
+  const next = (i: number): number => {
+    for (let j = i + 1; j < segments.length; j++) if ((decodePath(segments[j] ?? "") ?? "") !== "") return j;
+    return -1;
+  };
   for (let i = 0; i < segments.length; i++) {
     const raw = segments[i] ?? "";
     if (shareWord(raw)) return i;
-    if ((decodePath(raw) ?? "").toLowerCase() === "public" && PUBLIC_SHARE.has(segmentWords(segments[i + 1] ?? "").join(""))) return i + 1;
+    const word = (decodePath(raw) ?? "").toLowerCase();
+    const j = next(i);
+    if (j < 0) continue;
+    const following = segmentWords(segments[j] ?? "").join("");
+    // `public` then a share word (`/public/dashboard/<id>`, `/public/question/<id>`), or an embed word then
+    // `public` (`/embedded/public/<id>`): either way the items follow the second word.
+    if (word === "public" && PUBLIC_SHARE.has(following)) return j;
+    if (EMBED_WORDS.has(word) && following === "public") return j;
   }
   return -1;
 }
@@ -288,18 +302,44 @@ function sharedItemOk(raw: string): boolean {
  * unpadded Base64 key with `/` (`ldtVC1X/fzjgdcDupYPzJA`) is two short pieces, neither key-like alone.
  */
 function slashedKey(segments: readonly string[]): boolean {
+  // A run starts at an unreadable segment and goes on through more of them, through empty segments (a key's
+  // "//"), short pieces of three characters or fewer (a key's "/P/" or "/qv/") and random-looking camel case;
+  // a readable segment otherwise, or a UUID, ends it. The run is judged with its slashes, as the key it was before the path split it.
   let run: string[] = [];
-  const check = (): boolean => run.length >= 2 && run.join("").length >= 16 && keyLike(run.join("/"));
+  let unreadable = 0;
+  const check = (): boolean => {
+    while (run.length > 0 && (run[run.length - 1] ?? "").length <= 3 && !unreadableAt(run[run.length - 1] ?? "")) run.pop();
+    const joined = run.join("/");
+    return unreadable > 0 && run.length >= 2 && joined.length >= 16 && keyLike(joined);
+  };
   for (const raw of segments) {
     const segment = decodePath(raw) ?? "";
-    if (segment && !UUID.test(segment) && !readable(segment)) {
+    if (unreadableAt(segment)) {
+      run.push(segment);
+      unreadable += 1;
+      continue;
+    }
+    // Short pieces, and random-looking camel case (`qSbc`, `rGqxtg`: random letters can read as words), continue a
+    // run an unreadable segment started.
+    if (run.length > 0 && !UUID.test(segment) && (segment.length <= 3 || randomCamel(segment))) {
       run.push(segment);
       continue;
     }
     if (check()) return true;
     run = [];
+    unreadable = 0;
   }
   return check();
+}
+
+/** Camel case with a part that has no vowel (`qSbc`, `rGqxtg`), as random letters have and words (`myAccount`) do not. */
+function randomCamel(segment: string): boolean {
+  return /.[A-Z]/.test(segment) && segment.split(/(?=[A-Z])/).some((part) => !/[aeiouy]/i.test(part));
+}
+
+/** A segment that is neither readable words nor a UUID nor short (three characters or fewer). */
+function unreadableAt(segment: string): boolean {
+  return segment.length > 3 && !UUID.test(segment) && !readable(segment);
 }
 
 /**
@@ -312,7 +352,7 @@ function slashedKey(segments: readonly string[]): boolean {
  *   enclosing URL path was already a share route (`/share/#/<id>`): then every segment of this one counts.
  * Then every segment must pass {@link segmentOk}.
  */
-function pathOk(path: string, redact: (text: string) => string, inShare = false): boolean {
+function pathOk(path: string, redact: (text: string) => string, inShare = false, prefix: readonly string[] = []): boolean {
   if (/(?:=|%3D)(?:\/|$)/i.test(path)) return false;
   const segments = path.split("/");
   for (const raw of segments) {
@@ -323,7 +363,9 @@ function pathOk(path: string, redact: (text: string) => string, inShare = false)
   if (slashedKey(segments)) return false;
   const whole = decodePath(path);
   if (whole === undefined || redact(whole) !== whole) return false;
-  const share = inShare ? -1 : shareIndex(segments);
+  // `prefix` is the enclosing URL path for a hash route, so `/public/#/dashboard/<id>` reads as one route.
+  const found = inShare ? -1 : shareIndex([...prefix, ...segments]);
+  const share = found - prefix.length;
   if (inShare || share >= 0) {
     const rest = segments.slice(share + 1).filter(Boolean);
     if (!rest.every(sharedItemOk)) return false;
@@ -368,13 +410,13 @@ function paramsOk(params: URLSearchParams, redact: (text: string) => string, str
  * route-like (`#/cart/items`, `#!/view`), with an optional query of plain parameters; or plain parameters
  * (`#tab=reviews`). Everything else, a `/`-prefixed key included, is dropped.
  */
-function fragmentOk(fragment: string, redact: (text: string) => string, inShare = false): boolean {
+function fragmentOk(fragment: string, redact: (text: string) => string, inShare = false, prefix: readonly string[] = []): boolean {
   if (!fragment) return true;
   const route = /^!?\//.exec(fragment);
   if (route) {
     const [path = "", query] = fragment.slice(route[0].length - 1).split(/\?(.*)/s);
     if (!/^[A-Za-z0-9/_.~%-]*$/.test(path)) return false;
-    if (!pathOk(path, redact, inShare)) return false;
+    if (!pathOk(path, redact, inShare, prefix)) return false;
     return query === undefined || paramsOk(new URLSearchParams(query), redact, true);
   }
   if (!fragment.includes("=")) {
@@ -410,6 +452,7 @@ export function resumableUrl(url: string, redact: (text: string) => string): str
   if (decodedWhole === undefined || redact(decodedWhole) !== decodedWhole || decodedWhole.includes("@")) return undefined;
   if (!pathOk(parsed.pathname, redact)) return undefined;
   if (!paramsOk(parsed.searchParams, redact, false)) return undefined;
-  if (!fragmentOk(parsed.hash.replace(/^#/, ""), redact, sharePath(parsed.pathname))) return undefined;
+  const pathSegments = parsed.pathname.split("/").filter(Boolean);
+  if (!fragmentOk(parsed.hash.replace(/^#/, ""), redact, sharePath(parsed.pathname), pathSegments)) return undefined;
   return trimmed;
 }

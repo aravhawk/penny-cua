@@ -16,7 +16,7 @@ import {
 } from "../types.js";
 import { ConflictError, errorMessage, InvalidInputError, NotFoundError, PennyError } from "../util/errors.js";
 import { newId } from "../util/ids.js";
-import { maskedValues } from "../util/redact.js";
+import { maskedValues, recordedForms } from "../util/redact.js";
 import { nowIso } from "../util/time.js";
 import { resolveAgentConfig } from "./acp/presets.js";
 import { EngineBusyError, startControlServer, type ControlServer } from "./control.js";
@@ -137,7 +137,8 @@ class TaskEngine implements PennyEngine {
         // The exact values recorded at save time; a sidecar from before they were recorded falls back to reading
         // them off the redacted prompt.
         const recorded = this.store.executionSecrets(task.id);
-        for (const value of recorded.length > 0 ? recorded : maskedValues(executionPrompt, task.spec.prompt)) this.deps.redactor.add(value);
+        const values = recorded.length > 0 ? recorded.flatMap(recordedForms) : maskedValues(executionPrompt, task.spec.prompt);
+        for (const value of values) this.deps.redactor.add(value);
       }
       this.entries.set(task.id, { task, ...(executionPrompt !== undefined ? { executionPrompt } : {}) });
     }

@@ -75,7 +75,7 @@ export function createBuiltinTools(ctx: RunnerContext, spec: TaskSpec, hooks: Bu
       const options = args["options"] as string[] | undefined;
       if (kind === "choice" && (!options || options.length < 2)) return text("kind=choice needs at least two options", true);
       const prompt = String(args["prompt"]);
-      if (headless && pointsAtBrowser(prompt)) {
+      if (headless && (pointsAtBrowser(prompt) || (options ?? []).some(pointsAtBrowser))) {
         return text(
           "Not asked: the browser runs headless, so the human has no browser window to look at or use. Ask again without pointing them at the browser: " +
             "ask for the code, answer or approval itself, or set include_screenshot so they can see the page.",

@@ -1,7 +1,11 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { createHarness, FakeDriver, type Harness } from "../../tests/helpers/engine-harness.js";
 import { fakeBrowserMcpSpec } from "../../tests/helpers/fake-browser-mcp.js";
+import { join } from "node:path";
 import { guardScreenshots, ScreenshotWithheldError } from "../browser/domains.js";
+import { EMPTY_USAGE } from "../types.js";
+import { SecretRedactor } from "../util/redact.js";
+import { TaskStore } from "./store.js";
 import type { BrowserFactory } from "./deps.js";
 
 /**
@@ -51,6 +55,34 @@ function factory(): { browserFactory: BrowserFactory; driver: RedirectingDriver 
 
 const redirect = { call: "penny.fill_secret", args: { secret_id: "s", selector: "@redirect" } };
 const finish = { call: "penny.finish_task", args: { outcome: "success", summary: "done" } };
+
+describe("an allowlist that names no usable host", () => {
+  it("withholds daemon-side screenshots of any site", async () => {
+    const driver = new RedirectingDriver();
+    driver.page = "https://outside.example.test/";
+    await expect(guardScreenshots(driver, [" "]).screenshot()).rejects.toBeInstanceOf(ScreenshotWithheldError);
+    expect(driver.shots).toBe(0);
+  });
+
+  it("blanks the page and withholds screenshots for a task loaded from disk with such an allowlist", async () => {
+    const driver = new (class extends RedirectingDriver {
+      async open(url: string): Promise<void> {
+        this.calls.push({ method: "open", args: [url] });
+        this.page = url;
+      }
+    })();
+    driver.page = "https://outside.example.test/";
+    const h = harness({ script: { turns: [[{ call: "penny.take_screenshot_artifact", args: { name: "proof" } }, finish]] }, deps: { browserFactory: async () => ({ driver, mcpServers: [fakeBrowserMcpSpec()], cleanup: async () => undefined }) } });
+    // Queued by an earlier daemon (or written by hand): start_task's validation never saw it.
+    new TaskStore(join(h.home, "tasks"), new SecretRedactor()).save({ id: "task_unusable", spec: { prompt: "Check out", allowedDomains: [" "] }, status: "queued", agent: "mock", createdAt: new Date().toISOString(), usage: { ...EMPTY_USAGE } });
+    await h.engine.start();
+    const done = await h.engine.waitTask("task_unusable", { timeoutMs: 30_000 });
+    expect(done.status).toBe("succeeded");
+    expect(driver.calls).toContainEqual({ method: "open", args: ["about:blank"] });
+    expect((await h.engine.listArtifacts("task_unusable")).filter((a) => a.kind === "screenshot")).toEqual([]);
+    expect(driver.shots).toBe(0);
+  });
+});
 
 describe("guardScreenshots", () => {
   for (const page of ["about:blank", "about:srcdoc", "about:blank#x", "data:text/html,<p>x</p>", "chrome-error://chromewebdata/", ""]) {

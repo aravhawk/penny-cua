@@ -9,6 +9,8 @@ const REDACTED = "[REDACTED]";
  */
 export class SecretRedactor implements Redactor {
   private values = new Set<string>();
+  /** Each registered form (encoded or not) to the value it was registered as. */
+  private readonly origins = new Map<string, string>();
   private sorted: string[] = [];
 
   add(secret: string): void {
@@ -24,6 +26,7 @@ export class SecretRedactor implements Redactor {
     for (const form of forms) {
       if (form.length >= MIN_SECRET_LENGTH && !this.values.has(form)) {
         this.values.add(form);
+        this.origins.set(form, secret);
         changed = true;
       }
     }
@@ -38,8 +41,10 @@ export class SecretRedactor implements Redactor {
     return out;
   }
 
+  /** The values, as registered, any of whose forms occur in `text` (registering them again restores every form). */
   matches(text: string): string[] {
-    return this.sorted.filter((v) => text.includes(v));
+    const found = this.sorted.filter((v) => text.includes(v)).map((v) => this.origins.get(v) ?? v);
+    return [...new Set(found)];
   }
 
   redactValue<T>(value: T): T {
@@ -51,6 +56,19 @@ export class SecretRedactor implements Redactor {
       return out as T;
     }
     return value;
+  }
+}
+
+/**
+ * A recorded secret and, when it is a percent-encoded spelling (older records stored the form that matched rather
+ * than the value registered), its decoded value, so registering both restores every form.
+ */
+export function recordedForms(value: string): string[] {
+  try {
+    const decoded = decodeURIComponent(value);
+    return decoded === value ? [value] : [value, decoded];
+  } catch {
+    return [value];
   }
 }
 

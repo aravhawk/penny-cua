@@ -415,6 +415,25 @@ describe("allowedDomains guard in the proxy's call handler", () => {
     expect(res.content.some((part) => part.type === "image")).toBe(false);
   });
 
+  it("checks the page before a fill, so a value never reaches a page that moved off the list between calls", async () => {
+    const { up, handle } = handler(["shop.example.test"]);
+    // The tab redirected off the list after the agent's last call.
+    up.state.url = "https://outside.example.invalid/form";
+    const res = await handle("agent_browser_fill", { selector: "@e1", text: "typed-value" });
+    expect(res.isError).toBe(true);
+    expect(text(res)).toMatch(/Nothing was done on that page/);
+    expect(up.state.ran).not.toContain("agent_browser_fill");
+    up.state.url = "https://outside.example.invalid/form";
+    const batch = await handle("agent_browser_batch", { actions: [{ do: "fill", ref: "@e1", value: "typed-value" }, { do: "click", ref: "@e2" }] });
+    expect(batch.isError).toBe(true);
+    expect(up.state.ran).not.toContain("agent_browser_fill");
+    expect(up.state.ran).not.toContain("agent_browser_click");
+    // On an allowed page the fill goes through.
+    up.state.url = "https://shop.example.test/form";
+    expect((await handle("agent_browser_fill", { selector: "@e1", text: "typed-value" })).isError).toBeFalsy();
+    expect(up.state.ran).toContain("agent_browser_fill");
+  });
+
   it("passes every call straight through when the task has no allowlist", async () => {
     const { up, handle } = handler(undefined, "https://anything.example.invalid/");
     expect(text(await handle("agent_browser_read", {}))).toBe("text of https://anything.example.invalid/");

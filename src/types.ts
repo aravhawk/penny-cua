@@ -420,7 +420,7 @@ export interface Redactor {
   redact(text: string): string;
   /** Deep-redact any JSON-serializable value. */
   redactValue<T>(value: T): T;
-  /** The registered values (in any registered form) that occur in `text`, longest first. */
+  /** The values, as registered, any of whose registered forms (encoded or not) occur in `text`. */
   matches?(text: string): string[];
 }
 

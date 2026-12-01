@@ -63,6 +63,22 @@ export function allowedDomainsFromEnv(value: string | undefined): string[] | und
   return [];
 }
 
+/**
+ * A task's allowlist as daemon-side checks apply it: undefined (no list, or an empty one) allows every site; a
+ * list that names hosts allows those; a list that names none (only entries that are not hosts, as a task loaded
+ * from disk may carry) allows no site at all, never every site.
+ */
+export function domainPolicy(raw: readonly string[] | undefined): string[] | undefined {
+  return raw?.length ? parseAllowedDomains(raw) : undefined;
+}
+
+/** Whether `url` may be shown under `policy` (see {@link domainPolicy}). A deny-all policy allows only neutral pages. */
+export function policyAllows(url: string, policy: readonly string[] | undefined): boolean {
+  if (policy === undefined) return true;
+  if (policy.length === 0) return NEUTRAL.test(url.trim());
+  return isUrlAllowed(url, policy);
+}
+
 /** Pages a browser shows on its own (blank tab, error pages); never a site the agent could work on. */
 const NEUTRAL = /^(about:|chrome-error:|data:,?$)/i;
 /** "host:port/path" with no scheme: `new URL` would read "host:" as a scheme. */
@@ -106,6 +122,8 @@ const TAB_LIST = "agent_browser_tab_list";
 const GET_URL = "agent_browser_get_url";
 const GET_TITLE = "agent_browser_get_title";
 const SCREENSHOT = "agent_browser_screenshot";
+/** Tools that move the browser or manage tabs without acting on the current page's content. */
+const NAVIGATION = new Set(["agent_browser_open", "agent_browser_navigate", "agent_browser_tab_new", "agent_browser_back", "agent_browser_forward", "agent_browser_reload", "agent_browser_tab_switch", "agent_browser_tab_close", "agent_browser_tab_list", "agent_browser_close", "agent_browser_wait_ms"]);
 
 const blocked = (text: string): CallToolResult => ({ isError: true, content: [{ type: "text", text }] });
 
@@ -201,6 +219,15 @@ export class NavigationGuard {
     if (name === GET_URL) return this.url(upstream);
     if (name === GET_TITLE) return this.title();
     if (name === SCREENSHOT) return this.capture(upstream);
+    // A page can move off the list between calls (a redirect, a timer): check before acting on it, so a fill or
+    // click never reaches a page outside the list. Navigation tools only leave the page and are checked after.
+    if (!NAVIGATION.has(name)) {
+      const before = await pageUrl(this.call);
+      if (!this.allows(before)) {
+        const escaped = await this.enforce();
+        return blocked(`${escaped ?? this.refusal(before)} Nothing was done on that page.`);
+      }
+    }
     const result = await upstream();
     const escaped = await this.enforce();
     if (escaped) return blocked(escaped);
@@ -315,13 +342,13 @@ export class ScreenshotWithheldError extends PennyError {
  * passed through unchanged. Without an allowlist the driver is returned as is.
  */
 export function guardScreenshots(driver: BrowserDriver, allowedDomains: readonly string[] | undefined): BrowserDriver {
-  if (!allowedDomains?.length) return driver;
-  const domains = parseAllowedDomains(allowedDomains);
+  const domains = domainPolicy(allowedDomains);
+  if (domains === undefined) return driver;
   // Stricter than navigation: an about:blank or about:srcdoc page (or data:, chrome-error:) can show content from
   // an off-list origin that its address does not reveal, so a capture needs an http(s) page on the list.
   const check = async (): Promise<void> => {
     const url = (await driver.url().catch(() => "")).trim();
-    if (!/^https?:\/\//i.test(url) || !isUrlAllowed(url, domains)) throw new ScreenshotWithheldError(url);
+    if (!/^https?:\/\//i.test(url) || domains.length === 0 || !isUrlAllowed(url, domains)) throw new ScreenshotWithheldError(url);
   };
   const guarded: BrowserDriver = {
     fill: (selector, text) => driver.fill(selector, text),

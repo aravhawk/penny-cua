@@ -5,6 +5,7 @@ import { newId } from "../util/ids.js";
 import { nowIso } from "../util/time.js";
 import { readJsonFile, writeFileAtomic, writeJsonFile } from "../util/fs.js";
 import { NotFoundError } from "../util/errors.js";
+import { recordedForms } from "../util/redact.js";
 
 const MAX_ARTIFACT_BYTES = 64 * 1024 * 1024;
 
@@ -182,7 +183,7 @@ export class TaskStore {
     if (typeof record.public === "string" && record.public !== task.spec.prompt) {
       // Register the recorded values before the repair save: a fresh daemon's redactor does not know them yet, and
       // the save redacts task.json and records the sidecar's values from what this redactor matches.
-      for (const value of this.recordedSecrets(file)) this.redactor.add(value);
+      for (const value of this.recordedSecrets(file)) for (const form of recordedForms(value)) this.redactor.add(form);
       task.spec = { ...task.spec, prompt: record.public };
       this.save(task, record.prompt);
     }
