@@ -99,6 +99,15 @@ describe("solve_captcha ladder", () => {
     expect(t.asks[0]?.prompt).toMatch(/recaptcha_v2 captcha is blocking progress on shop.test/);
   });
 
+  it("does not send a person to the browser window when the browser is headless", async () => {
+    await setup({ builtinAttempts: 0, hitlFallback: true });
+    t.ctx.headless = true;
+    const res = await t.run("solve_captcha", {});
+    expect(t.asks).toHaveLength(0);
+    expect(textOf(res)).toMatch(/the browser runs headless, so a person cannot solve it by hand.*Report the blocker/s);
+    expect(textOf(res)).not.toMatch(/browser window/);
+  });
+
   it("reports when the human cannot solve it or does not answer", async () => {
     await setup({ builtinAttempts: 0, hitlFallback: true });
     t.answers.push({ value: "cannot" });

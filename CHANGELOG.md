@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+Fixes from a Kiro run against command-code / deepseek-v4.1-flash:
+
+- A turn that ends with reasoning only ("Let me snapshot the page") and no tool call no longer burns the task's reminders. Reminders now count turns in a row without a tool call (up to three) and start again after any tool call; a reasoning-only turn is told to make the call it planned, and the second idle turn in a row gets an escalation retry where escalation applies. A task that never makes a tool call again still fails, bounded.
+- `resumeFrom` continues in the same browser: a finished task's browser stays open for `browser.parkSec` (default 1800) and the continuation attaches to it, keeping the tab, URL and page state. When it is gone, the page the earlier task stopped on is reopened. While a question is open the browser is kept awake, so agent-browser's idle timeout no longer resets it to about:blank after 30 minutes.
+- `allowedDomains` works with the default profile. penny-cua enforces it in its browser proxy instead of agent-browser's `--allowed-domains`, which refuses to launch with `--profile`.
+- `limits.questionTimeoutSec` defaults to 14400 (4 h, was 1800); an expiry is logged on the task, and an agent can no longer ask for a shorter wait.
+- With a headless browser, `ask_human` refuses questions that send the human to the browser window, and `solve_captcha` no longer asks a person to solve the captcha there.
+
 ## 1.1.0
 
 MCP credential management: a calling agent can set up and maintain vault entries end to end without the CLI. New tools `vault_show` (`vault:read`, one preview by id) and `vault_update` (`vault:write`: label, site, tags, add/overwrite/remove fields, `replace_fields`). `vault_add` and `vault_update` take `generate` to create a password on the server that never passes through the caller. `vault_add` now refuses an entry with the same kind, label and site (`vault_conflict`) unless `overwrite: true`, which replaces it in place; `vault_update` needs `overwrite: true` to change a field that already has a value. `vault_remove` returns `{removed: false, reason: "not_found"}` for an unknown id and adds the deleted entry's kind and label. Ids, field names, labels, tags and sites are validated (no path characters, control characters or non-hostname sites), values sent to the vault tools are registered with the daemon's redactor, and no tool returns a stored value. Details in docs/VAULT.md.

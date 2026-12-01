@@ -22,6 +22,14 @@ const MIME_BY_EXT: Record<string, string> = {
   xml: "application/xml",
 };
 
+/** Phrases that send the human to the browser itself; meaningless when it runs headless on another machine. */
+const POINTS_AT_BROWSER = /\b(?:browser|chrome|chromium)\s+(?:window|tab)\b|\b(?:in|on|from|using|into)\s+(?:this|the|that)\s+(?:browser|window|tab)\b|\bthis\s+window\b/i;
+
+/** Whether a question asks the human to act in the browser window (only possible when the browser is headed). */
+export function pointsAtBrowser(prompt: string): boolean {
+  return POINTS_AT_BROWSER.test(prompt);
+}
+
 function text(value: string, isError = false): ToolResult {
   return { content: [{ type: "text", text: value }], ...(isError ? { isError: true } : {}) };
 }
@@ -46,34 +54,53 @@ export function createBuiltinTools(ctx: RunnerContext, spec: TaskSpec, hooks: Bu
   let schemaRejections = 0;
   let finished = false;
 
+  const headless = ctx.headless === true;
   const askHuman: ToolDefinition = {
     name: "ask_human",
     description:
       "Pause and ask the human (or the calling agent) for something only they can provide: a 2FA/SMS/email code you cannot read yourself, " +
-      "'tap Yes on your phone' style approvals, a choice between options, or missing information. Blocks until answered. Never ask for passwords or card numbers.",
+      "'tap Yes on your phone' style approvals, a choice between options, or missing information. Blocks until answered. Never ask for passwords or card numbers. " +
+      (headless
+        ? "The browser is headless: the human cannot see or use it, so never ask them to act in the browser window."
+        : "The human can see the live browser window."),
     input: {
       kind: z.enum(["code", "approval", "choice", "text"]).describe("code: a one-time code; approval: a physical step the human does (answer: done/cannot); choice: pick one of options; text: free text"),
       prompt: z.string().min(3).max(1000).describe("What you need, in one or two short sentences. Never include secrets."),
       options: z.array(z.string().min(1).max(200)).max(12).optional().describe("Required for kind=choice"),
-      timeout_sec: z.number().int().min(10).max(86_400).optional(),
+      timeout_sec: z.number().int().min(10).max(86_400).optional().describe("Only to wait longer than the default"),
       include_screenshot: z.boolean().optional().describe("Attach a screenshot of the page to help the human"),
     },
     async handler(args) {
       const kind = args["kind"] as "code" | "approval" | "choice" | "text";
       const options = args["options"] as string[] | undefined;
       if (kind === "choice" && (!options || options.length < 2)) return text("kind=choice needs at least two options", true);
+      const prompt = String(args["prompt"]);
+      if (headless && pointsAtBrowser(prompt)) {
+        return text(
+          "Not asked: the browser runs headless, so the human has no browser window to look at or use. Ask again without pointing them at the browser: " +
+            "ask for the code, answer or approval itself, or set include_screenshot so they can see the page.",
+          true,
+        );
+      }
       try {
         const answer = await ctx.ask({
           kind,
-          prompt: String(args["prompt"]),
+          prompt,
           ...(options ? { options } : {}),
-          ...(typeof args["timeout_sec"] === "number" ? { timeoutSec: args["timeout_sec"] } : {}),
+          // A human needs time to see a question: an agent may wait longer than the configured default, never shorter.
+          ...(typeof args["timeout_sec"] === "number" && args["timeout_sec"] > ctx.config.limits.questionTimeoutSec ? { timeoutSec: args["timeout_sec"] } : {}),
           ...(args["include_screenshot"] === true ? { includeScreenshot: true } : {}),
         });
         if (kind === "approval") return text(answer.value === "done" || answer.value === "approved" ? "The human completed the step." : "The human says they cannot do it.");
         return text(`Answer: ${answer.value}`);
       } catch (err) {
-        if (err instanceof QuestionTimeoutError) return text(`No answer within ${err.timeoutSec}s. Continue without it, or call finish_task with outcome "failure" or "partial" explaining what you needed.`, true);
+        if (err instanceof QuestionTimeoutError) {
+          return text(
+            `No answer within ${err.timeoutSec}s. Continue without it, or call finish_task with outcome "partial" or "failure" saying what you needed. ` +
+              "The browser stays open on this page, so the caller can continue this task (resumeFrom) once they have the answer.",
+            true,
+          );
+        }
         if (err instanceof QuestionCancelledError) return text(`The question was cancelled: ${err.message}`, true);
         return text(`Could not ask: ${errorMessage(err)}`, true);
       }

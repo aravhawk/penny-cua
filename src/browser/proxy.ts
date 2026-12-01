@@ -7,7 +7,8 @@ import type { ResolvedBinary } from "./binary.js";
 import { captureAnnotated, type Shot } from "../vision/capture.js";
 import { PageWatch, type Hint } from "../vision/watch.js";
 import type { StuckReason } from "../vision/triggers.js";
-import { BATCH_TOOL, BATCH_TOOLS, describeChange, FORM_TOOL, pageUrl, runBatch, runFillForm, type SnapshotMemory } from "./batch.js";
+import { BATCH_TOOL, BATCH_TOOLS, describeChange, FORM_TOOL, pageUrl, runBatch, runFillForm, type SnapshotMemory, type UpstreamCall } from "./batch.js";
+import { NavigationGuard, parseAllowedDomains } from "./domains.js";
 import { allowedArguments, compactSnapshot, leanTools } from "./lean.js";
 import { VERSION } from "../version.js";
 
@@ -102,6 +103,18 @@ export interface ProxyOptions {
   lean?: boolean;
   /** Longest text result handed to the agent; 0 disables the cap. */
   maxOutputChars?: number;
+  /** The task's allowedDomains (comma-separated or a list); empty allows every site. */
+  allowedDomains?: string | readonly string[];
+}
+
+/** Tools that only read browser state and cannot move it to another page. */
+const PASSIVE = new Set(["agent_browser_get_url", "agent_browser_get_title", "agent_browser_tab_list"]);
+
+/** `call` behind the task's allowedDomains guard (see {@link NavigationGuard}); `call` itself when there is no allowlist. */
+export function guardedCall(call: UpstreamCall, allowedDomains: string | readonly string[] | undefined): UpstreamCall {
+  const guard = new NavigationGuard(parseAllowedDomains(allowedDomains), call);
+  if (!guard.active) return call;
+  return (name, args) => (PASSIVE.has(name) ? call(name, args) : guard.run(name, args, () => call(name, args)));
 }
 
 /**
@@ -128,10 +141,11 @@ export async function runBrowserProxy(opts: ProxyOptions): Promise<void> {
   const lean = opts.lean !== false;
   const surface = lean ? leanTools(tools) : { tools: [...tools, ...BATCH_TOOLS], instructions: client.getInstructions() };
   const memory: SnapshotMemory = {};
-  const upstreamCall = async (name: string, args: Record<string, unknown>): Promise<CallToolResult> => {
+  const rawCall = async (name: string, args: Record<string, unknown>): Promise<CallToolResult> => {
     const humanize = opts.humanize && (name === "agent_browser_click" || name === "agent_browser_dblclick");
     return (await client.callTool({ name, arguments: humanize ? { human: true, ...args } : args })) as CallToolResult;
   };
+  const upstreamCall = guardedCall(rawCall, opts.allowedDomains);
   const maxChars = opts.maxOutputChars ?? 0;
   const vision = opts.vision;
   const watch = vision

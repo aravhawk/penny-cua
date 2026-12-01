@@ -30,10 +30,13 @@ describe("launch plan", () => {
     expect(String(plan.config["args"])).toContain("AutomationControlled");
     expect(plan.env["AGENT_BROWSER_SESSION"]).toBe("pc-1");
   });
-  it("runs headless without display variables and passes allowed domains", () => {
+  it("runs headless without display variables, and leaves allowed domains to penny's own guard", () => {
     const plan = planLaunch(config, { prompt: "x", allowedDomains: ["a.com", "b.com"] }, { profilesDir: "/p", session: "s", mode: HEADLESS });
     expect(plan.config["headed"]).toBe(false);
-    expect(plan.env["AGENT_BROWSER_ALLOWED_DOMAINS"]).toBe("a.com,b.com");
+    // agent-browser refuses --allowed-domains together with --profile, and every task has a profile.
+    expect(plan.env["AGENT_BROWSER_ALLOWED_DOMAINS"]).toBeUndefined();
+    expect(plan.config["profile"]).toBe("/p/default");
+    expect(JSON.stringify(plan.config)).not.toMatch(/allowed/i);
   });
   it("sanitizes profile names", () => {
     expect(sanitizeProfileName("../../etc")).toBe("..-..-etc".replace(/\.\./g, "..").replace("..-..-", "..-..-"));

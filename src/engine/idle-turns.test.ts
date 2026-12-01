@@ -1,0 +1,80 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { createHarness, type Harness } from "../../tests/helpers/engine-harness.js";
+
+/**
+ * Regression: a model (command-code / deepseek-v4.1-flash) emitted a thought like "Let me snapshot the page" and
+ * ended its turn with no tool call. The harness spent its two per-task reminders on that and failed the task with
+ * "it ended its turn without calling finish_task, even after 2 reminders", over and over.
+ */
+const harnesses: Harness[] = [];
+function harness(...args: Parameters<typeof createHarness>): Harness {
+  const h = createHarness(...args);
+  harnesses.push(h);
+  return h;
+}
+afterEach(async () => {
+  for (const h of harnesses.splice(0)) {
+    await h.stop();
+    h.cleanup();
+  }
+});
+
+const DEEPSEEK = "deepseek/deepseek-v4.1-flash";
+const think = { think: "Let me snapshot the page" };
+const snapshot = { call: "agent-browser.browser_snapshot" };
+const finish = { call: "penny.finish_task", args: { outcome: "success", summary: "Heading is Example", data: { heading: "Example" } } };
+const prompts = (h: Harness): string[] => h.mockLog().filter((e) => e.type === "prompt").map((e) => String(e["text"]));
+
+describe("turns that end without a tool call", () => {
+  it("re-prompts a reasoning-only turn to make the tool call, and keeps going past the old two-reminder budget", async () => {
+    // Five reasoning-only turns over the task, never more than two in a row, with real work in between.
+    const h = harness({ script: { turns: [[think], [snapshot], [think], [think], [snapshot], [think], [snapshot], [think], [finish]] } });
+    const task = await h.run();
+    expect(task.status).toBe("succeeded");
+    expect(task.error).toBeUndefined();
+    const sent = prompts(h);
+    expect(sent).toHaveLength(9);
+    // After a reasoning-only turn the agent is told to make the step it planned, not to wrap up.
+    expect(sent[1]).toMatch(/reasoning only and no tool call/);
+    expect(sent[1]).toMatch(/make that tool call now/);
+    expect(sent[1]).not.toMatch(/Final reminder/);
+  });
+
+  it("gives every stretch of idle turns its own reminders once the agent makes progress", async () => {
+    const said = { say: "I will look at the page next." };
+    // Eight reminders in all: the old per-task budget of two failed this task at the third.
+    const turns = [[said], [said], [snapshot], [said], [said], [snapshot], [said], [said], [finish]];
+    const h = harness({ script: { turns } });
+    const task = await h.run();
+    expect(task.status).toBe("succeeded");
+    const events = [];
+    for await (const e of h.engine.events(task.id)) events.push(e);
+    const reminders = events.filter((e) => e.type === "log" && /reminder \d of 3/.test(e.text));
+    expect(reminders.map((e) => (e.type === "log" ? /reminder (\d)/.exec(e.text)?.[1] : ""))).toEqual(["1", "2", "1", "2", "3", "1", "2", "3"]);
+  });
+
+  it("still fails, bounded, when the agent never makes a tool call again", async () => {
+    const h = harness({ script: { turns: Array.from({ length: 10 }, () => [think]) } });
+    const task = await h.run();
+    expect(task.status).toBe("failed");
+    expect(task.error).toMatch(/agent stopped without finishing.*3 reminders in a row/);
+    const sent = prompts(h);
+    expect(sent).toHaveLength(4);
+    expect(sent[3]).toContain("Final reminder");
+  });
+
+  it("retries at a higher reasoning effort after two idle turns in a row, when escalation applies to the agent", async () => {
+    const h = harness({
+      config: { escalation: { agent: "mock", steps: 2 } },
+      script: { caps: { models: [DEEPSEEK], efforts: ["high", "low", "max"] }, turns: [[think], [think], [snapshot, finish]] },
+      agentExtra: { model: DEEPSEEK },
+    });
+    const task = await h.run();
+    expect(task.status).toBe("succeeded");
+    const log = h.mockLog();
+    const sent = log.filter((e) => e.type === "prompt") as unknown as Array<{ effort: string; text: string }>;
+    expect(sent.map((p) => p.effort)).toEqual(["high", "high", "max"]);
+    expect(sent[2]?.text).toMatch(/stuck \(your turns ended without a tool call\)/);
+    expect(task.usage.escalations).toBe(1);
+  });
+});

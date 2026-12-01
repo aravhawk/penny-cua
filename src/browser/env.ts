@@ -23,7 +23,7 @@ export function createBrowserFactory(config: Config, paths: Paths): BrowserFacto
   return async (ctx) => {
     const binary = resolveAgentBrowser();
     if (!binary) throw new PennyError("agent-browser not found: install it (npm i -g agent-browser) or reinstall penny-cua", "browser_unavailable", 503, "Run penny-cua doctor; reinstalling penny-cua restores the bundled agent-browser.");
-    const session = `pc-${ctx.taskId.replace(/[^a-zA-Z0-9_-]/g, "")}`;
+    const session = (ctx.session ?? `pc-${ctx.taskId}`).replace(/[^a-zA-Z0-9_-]/g, "");
     const setting = ctx.spec.headless ?? config.browser.headless;
     const mode = await resolveBrowserMode(setting, config.browser.display ? { env: { ...process.env, DISPLAY: config.browser.display } } : {});
     ctx.log(mode.fellBack ? "warn" : "info", `browser: ${mode.reason}`);
@@ -55,6 +55,7 @@ export function createBrowserFactory(config: Config, paths: Paths): BrowserFacto
         PENNY_TASK_VISUAL: taskNeedsVision(ctx.spec.prompt) ? "1" : "",
         PENNY_TOOLS_ENDPOINT: ctx.rpc.endpoint,
         PENNY_TOOLS_TOKEN: ctx.rpc.token,
+        PENNY_ALLOWED_DOMAINS: ctx.spec.allowedDomains?.length ? ctx.spec.allowedDomains.join(",") : "",
       },
     };
     const desktopEnv = { ...process.env, ...mode.env };
@@ -65,8 +66,12 @@ export function createBrowserFactory(config: Config, paths: Paths): BrowserFacto
       driver,
       mcpServers: desktopServer ? [browserServer, desktopServer] : [browserServer],
       desktop,
+      headless: plan.headless,
       async cleanup() {
         await driver.close();
+        rmSync(runDir, { recursive: true, force: true });
+      },
+      async detach() {
         rmSync(runDir, { recursive: true, force: true });
       },
     };

@@ -129,6 +129,10 @@ export class AgentBrowserDriver implements BrowserDriver {
     return this.text("agent_browser_get_text", { selector });
   }
 
+  async open(url: string): Promise<void> {
+    await this.call("agent_browser_open", { url });
+  }
+
   /** Close this session's browser (best effort). */
   async close(): Promise<void> {
     await this.run("agent_browser_close", {}).catch(() => undefined);

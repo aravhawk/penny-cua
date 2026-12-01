@@ -20,6 +20,7 @@ import { EngineBusyError, startControlServer, type ControlServer } from "./contr
 import type { EngineDeps } from "./deps.js";
 import { HitlBroker } from "./hitl.js";
 import { SpendLedger } from "./ledger.js";
+import { BrowserParking } from "./parking.js";
 import { TaskRun, type RunHost, type RunOutcome } from "./runner.js";
 import { describeWindow, isPeak, nextOffPeak } from "./schedule.js";
 import { TaskStore } from "./store.js";
@@ -58,6 +59,7 @@ class TaskEngine implements PennyEngine {
   private readonly store: TaskStore;
   private readonly ledger: SpendLedger;
   private readonly hitl: HitlBroker;
+  private readonly browsers: BrowserParking;
   private readonly webhook: WebhookSender;
   private readonly entries = new Map<string, Entry>();
   private readonly listeners = new Set<(event: TaskEvent) => void>();
@@ -76,6 +78,7 @@ class TaskEngine implements PennyEngine {
     this.store = new TaskStore(deps.paths.tasksDir, deps.redactor);
     this.ledger = new SpendLedger(deps.paths.home, this.now);
     this.rpc = new ToolsRpcServer(deps.logger);
+    this.browsers = new BrowserParking(deps.config.browser.parkSec * 1000, deps.logger);
     this.webhook =
       deps.webhook ??
       createWebhookSender({
@@ -137,6 +140,7 @@ class TaskEngine implements PennyEngine {
       new Promise((resolve) => (giveUp = setTimeout(resolve, (this.deps.killGraceMs ?? 4000) + 3000))),
     ]);
     clearTimeout(giveUp);
+    await this.browsers.closeAll();
     for (const notifier of this.deps.notifiers ?? []) await notifier.stop().catch(() => undefined);
     await this.control?.close().catch(() => undefined);
     await this.rpc.stop();
@@ -440,6 +444,7 @@ class TaskEngine implements PennyEngine {
       rpc: this.rpc,
       hitl: this.hitl,
       ledger: this.ledger,
+      browsers: this.browsers,
       getTask: (id) => this.entries.get(id)?.task,
       update: (id, mutate) => this.update(id, mutate),
       emit: (id, body) => this.emit(id, body),

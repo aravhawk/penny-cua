@@ -22,6 +22,7 @@ export function register(program: Command): void {
         humanize: Boolean(process.env["PENNY_BROWSER_HUMANIZE"]),
         lean: process.env["PENNY_BROWSER_TOOLS"] !== "full",
         maxOutputChars: Number(process.env["PENNY_BROWSER_MAX_CHARS"] ?? 0),
+        allowedDomains: process.env["PENNY_ALLOWED_DOMAINS"] ?? "",
         redact: rpcRedactor(endpoint, token),
         onActions: rpcActions(endpoint, token),
         ...(process.env["PENNY_VISION"] ? { vision: rpcVision(endpoint, token, Boolean(process.env["PENNY_TASK_VISUAL"]), Number(process.env["PENNY_VISION_LOW_PX"] ?? 512)) } : {}),

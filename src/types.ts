@@ -49,7 +49,7 @@ export interface TaskSpec {
   /** Per-task budget cap in USD (engine aborts with status budget_exceeded). */
   budgetUsd?: number;
   headless?: boolean;
-  /** Restrict navigation to these domains (agent-browser --allowed-domains). */
+  /** Restrict navigation to these domains (and their subdomains), enforced by penny-cua's browser proxy. */
   allowedDomains?: string[];
   /** Enable the agent-desktop MCP server for this task (default: config.desktop.enabled). */
   desktop?: boolean;
@@ -288,6 +288,8 @@ export interface RunnerContext {
   log(level: "debug" | "info" | "warn" | "error", text: string): void;
   /** Persistent per-task scratchpad directory (downloads land in <taskDir>/downloads). */
   taskDir: string;
+  /** True when the browser has no window a person could use (headless), so questions must not point at one. */
+  headless?: boolean;
 }
 
 /* ------------------------------------------------------------ browser/desktop */
@@ -320,6 +322,8 @@ export interface BrowserDriver {
   /** Evaluate JS in the page; returns JSON-serializable value. */
   evalJs(script: string): Promise<unknown>;
   getText(selector: string): Promise<string>;
+  /** Open `url` in the current tab (used to bring a resumed task back to the page it left). Optional for test drivers. */
+  open?(url: string): Promise<void>;
 }
 
 export interface DesktopCapabilities {

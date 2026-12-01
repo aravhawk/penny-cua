@@ -25,6 +25,10 @@ export interface TaskRuntimeState {
   /** Cumulative session cost last reported by the agent (USD). */
   sessionCostUsd?: number;
   recoveries?: number;
+  /** agent-browser session the task's browser ran in; a task that continues this one reuses it. */
+  browserSession?: string;
+  /** Page the browser was on when the task stopped, to reopen when a continuation finds a fresh browser. */
+  lastUrl?: string;
 }
 
 export interface NewArtifact {

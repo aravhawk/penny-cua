@@ -20,11 +20,14 @@ import { errorMessage } from "../util/errors.js";
 import type { Logger } from "../util/logger.js";
 import { AcpConnection, AgentProcessError } from "./acp/client.js";
 import { VisionHelper } from "../vision/helper.js";
+import { isUrlAllowed, parseAllowedDomains } from "../browser/domains.js";
+import { sanitizeProfileName } from "../browser/launch.js";
 import { resolveAgentConfig } from "./acp/presets.js";
 import { UsageMeter } from "./acp/usage.js";
 import type { BrowserEnvironment, EngineDeps } from "./deps.js";
 import type { HitlBroker } from "./hitl.js";
 import type { SpendLedger } from "./ledger.js";
+import type { BrowserParking } from "./parking.js";
 import { buildPrompt } from "./prompt.js";
 import type { TaskStore } from "./store.js";
 import { createBuiltinTools } from "./tools/builtin.js";
@@ -46,6 +49,8 @@ export interface RunHost {
   rpc: ToolsRpcServer;
   hitl: HitlBroker;
   ledger: SpendLedger;
+  /** Keeps finished tasks' browsers open for continuations; without it every browser is closed at the end. */
+  browsers?: BrowserParking;
   getTask(id: string): Task | undefined;
   update(id: string, mutate: (task: Task) => void): Task;
   emit(id: string, body: TaskEventBody): void;
@@ -68,16 +73,31 @@ const MIME_BY_EXT: Record<string, string> = {
   ".zip": "application/zip",
 };
 const CHUNK_FLUSH_MS = 1000;
+const KEEP_ALIVE_MS = 5 * 60_000;
+/** How long the end of a run waits to read the page URL before it parks or closes the browser. */
+const LAST_URL_MS = 5_000;
+const BLANK_PAGE = /^(|about:blank|about:newtab|chrome:\/\/newtab\/?|chrome-search:\/\/.*)$/i;
 const MAX_EVENT_TEXT = 8000;
 const FINISH_GRACE_MS = 2500;
 const STUCK_PROMPT = (reason: string, withShot: boolean): string =>
   `Your last approach is stuck (${reason}). ${withShot ? "The attached screenshot shows the page now; label N marks element @eN. " : ""}Continue the same task from the current page: take one fresh snapshot, try a different element or a direct URL, and do not repeat the failing action.`;
 const HAND_BACK_PROMPT = "Continue the task from the current page. Take one fresh snapshot first.";
 
+/**
+ * Reminders for turns that end without finish_task. The count is per stretch of turns without a tool call: any
+ * turn that calls a tool resets it, so a long task never runs out of reminders while it makes progress. Every
+ * such stretch is still bounded (and every reset costs a tool call, which counts against the step limit).
+ */
 const NUDGES = [
   "You ended your turn without calling finish_task, so the task is not finished. If you still need information, make your next tool call now; if you have everything, call finish_task with outcome, summary and data (if the task asked for data). Do not answer with text alone.",
+  "Your turn ended again without a tool call, so nothing happened. Make the next tool call now (snapshot, click, open, ...), or call finish_task if the task is done or cannot be done. Do not reply with text or reasoning alone.",
   "Final reminder: end this turn with a tool call. Call finish_task now: outcome success with the result, or outcome failure with what stopped you.",
 ];
+/** Sent instead of a nudge when a turn held only reasoning (or nothing): the agent planned a step and stopped before making it. */
+const CONTINUE_PROMPT =
+  "Your last turn ended with reasoning only and no tool call, so the step you planned did not run. Do not describe the next step: make that tool call now (for example the snapshot you were about to take). Call finish_task only when the task is done or cannot be done.";
+/** On this many turns in a row without a tool call, retry at a higher reasoning effort (when escalation applies to the agent). */
+const ESCALATE_IDLE_TURNS = 2;
 
 /** What agents print when their plan's usage or rate limit stops them (Claude Code, Command Code, Codex, Gemini CLI). */
 const USAGE_LIMIT = /\b(?:usage|rate|session|weekly|daily|hourly|5-hour)[ -]limits?\b|\blimit (?:reached|exceeded|hit)\b|\bquota (?:exceeded|reached)\b|\bout of (?:credits|tokens)\b|\binsufficient (?:credits|balance|quota)\b/i;
@@ -140,6 +160,9 @@ export class TaskRun {
   private forceTimer: NodeJS.Timeout | undefined;
   private finishWaiters: Array<() => void> = [];
   private chunk: { role: "agent" | "thought"; text: string } | undefined;
+  /** Tool calls and visible agent text in the current prompt turn, to tell a working turn from an idle one. */
+  private turnToolCalls = 0;
+  private turnSaidText = false;
   private chunkTimer: NodeJS.Timeout | undefined;
   private currentAgentText = "";
   private lastAgentMessage = "";
@@ -156,6 +179,9 @@ export class TaskRun {
   private escalationsUsed = 0;
   private vision: VisionHelper | undefined;
   private visionAsked = 0;
+  private profile = "default";
+  private browserSession = "";
+  private keepAliveTimer: NodeJS.Timeout | undefined;
 
   constructor(
     private readonly host: RunHost,
@@ -271,7 +297,15 @@ export class TaskRun {
       this.logger[level](text);
       this.host.emit(this.taskId, { type: "log", level, text });
     };
-    this.env = await deps.browserFactory({ taskId: this.taskId, spec: task.spec, rpc: { endpoint: rpc.endpoint, token }, taskDir, log });
+    // A continuation (resumeFrom, or a recovered run) reuses the browser session it continues, so a browser
+    // parked at the end of that run is taken over with its tab, URL and page state intact.
+    const continued = this.opts.recovery ? store.readRuntime(this.taskId) : task.spec.resumeFrom ? store.readRuntime(task.spec.resumeFrom) : undefined;
+    this.profile = sanitizeProfileName(task.spec.profile ?? "default");
+    const reuse = continued?.browserSession && !this.host.browsers?.inUse(continued.browserSession) ? continued.browserSession : undefined;
+    this.browserSession = reuse ?? `pc-${this.taskId}`;
+    const adopted = (await this.host.browsers?.claim(this.profile, this.browserSession)) ?? false;
+    if (adopted) log("info", "browser: continuing in the browser the earlier task left open");
+    this.env = await deps.browserFactory({ taskId: this.taskId, spec: task.spec, rpc: { endpoint: rpc.endpoint, token }, taskDir, session: this.browserSession, log });
     if (this.ended || this.interrupted) return;
 
     const ctx = this.createContext(taskDir, this.env);
@@ -318,6 +352,7 @@ export class TaskRun {
       agent: agent.name,
       sessionCwd: restored && resume ? resume.cwd : taskDir,
       resumable: Boolean(caps.sessionCapabilities?.resume) || (agent.supportsLoadSession ?? caps.loadSession ?? false),
+      browserSession: this.browserSession,
     });
     this.host.update(this.taskId, (t) => {
       t.sessionId = session.sessionId;
@@ -325,6 +360,9 @@ export class TaskRun {
     this.configOptions = session.configOptions;
     this.baseModel = this.currentModel = task.spec.model ?? agent.model;
     await conn.applyModel(this.baseModel, session.configOptions);
+    if (this.ended || this.interrupted) return;
+
+    if (continued?.lastUrl && !task.spec.startUrl) await this.restorePage(continued.lastUrl, task.spec);
     if (this.ended || this.interrupted) return;
 
     this.armDeadline();
@@ -344,7 +382,7 @@ export class TaskRun {
   private async turnLoop(conn: AcpConnection, first: string): Promise<void> {
     let prompt = first;
     let images: Buffer[] = [];
-    let nudges = 0;
+    let idleTurns = 0;
     for (;;) {
       const stop = await this.runTurn(conn, prompt, images);
       images = [];
@@ -369,15 +407,52 @@ export class TaskRun {
         prompt = `Message from the user (new instruction, takes priority): ${next}`;
         continue;
       }
-      const nudge = NUDGES[nudges];
+      idleTurns = this.turnToolCalls > 0 ? 1 : idleTurns + 1;
+      const nudge = NUDGES[idleTurns - 1];
       if (!nudge) {
-        this.ended = { status: "failed", error: `agent stopped without finishing: it ended its turn without calling finish_task, even after ${NUDGES.length} reminders` };
+        this.ended = {
+          status: "failed",
+          error: `agent stopped without finishing: it ended its turn without calling finish_task, even after ${NUDGES.length} reminders in a row with no tool call in between`,
+        };
         return;
       }
-      nudges += 1;
-      this.host.emit(this.taskId, { type: "log", level: "info", text: `agent ended its turn without finish_task; reminder ${nudges} of ${NUDGES.length}` });
-      prompt = nudge;
+      const reasoningOnly = this.turnToolCalls === 0 && !this.turnSaidText;
+      this.host.emit(this.taskId, {
+        type: "log",
+        level: "info",
+        text: `agent ended its turn without finish_task${reasoningOnly ? " (reasoning only, no tool call)" : ""}; reminder ${idleTurns} of ${NUDGES.length}`,
+      });
+      if (idleTurns === ESCALATE_IDLE_TURNS && this.turnToolCalls === 0 && this.canEscalate()) {
+        ({ prompt, images } = await this.switchModel(conn, { prompt: "your turns ended without a tool call", escalate: true }));
+        continue;
+      }
+      prompt = reasoningOnly && idleTurns < NUDGES.length ? CONTINUE_PROMPT : nudge;
     }
+  }
+
+  /**
+   * Bring a continuation back to the page the earlier run stopped on. A browser that was kept open is already
+   * there; a fresh one (the parked browser expired, the daemon restarted) opens the saved URL again, so the
+   * agent does not start from about:blank. Cookies and logins come back with the profile.
+   */
+  private async restorePage(lastUrl: string, spec: Task["spec"]): Promise<void> {
+    const driver = this.env?.driver;
+    if (!driver) return;
+    const current = (await driver.url().catch(() => "")).trim();
+    if (!BLANK_PAGE.test(current)) return;
+    if (!driver.open || !isUrlAllowed(lastUrl, parseAllowedDomains(spec.allowedDomains))) return;
+    try {
+      await driver.open(lastUrl);
+      this.host.emit(this.taskId, { type: "log", level: "info", text: `browser: reopened ${this.redactor.redact(lastUrl).slice(0, 300)}, where the earlier run stopped` });
+    } catch (err) {
+      this.host.emit(this.taskId, { type: "log", level: "warn", text: `browser: could not reopen the earlier page: ${errorMessage(err)}` });
+    }
+  }
+
+  /** Whether a stuck retry at a higher reasoning effort is available now. */
+  private canEscalate(): boolean {
+    const cfg = this.config.escalation;
+    return cfg.enabled && this.agentName === cfg.agent && this.escalatedUntilStep === undefined && !this.switchPlan && this.escalationsUsed < cfg.maxPerTask;
   }
 
   /** Stop the current prompt so the next one can run under another model; the session and its history carry over. */
@@ -387,8 +462,7 @@ export class TaskRun {
   }
 
   private onStuck(reason: string): void {
-    const cfg = this.config.escalation;
-    if (!cfg.enabled || this.agentName !== cfg.agent || this.escalatedUntilStep !== undefined || this.switchPlan || this.escalationsUsed >= cfg.maxPerTask) return;
+    if (!this.canEscalate()) return;
     this.requestSwitch({ prompt: reason, escalate: true });
   }
 
@@ -469,6 +543,8 @@ export class TaskRun {
   }
 
   private async runTurn(conn: AcpConnection, text: string, images: readonly Buffer[] = []): Promise<string> {
+    this.turnToolCalls = 0;
+    this.turnSaidText = false;
     const promptPromise = conn.prompt(text, images).then(
       (out) => ({ ok: true as const, out }),
       (error: unknown) => ({ ok: false as const, error }),
@@ -504,8 +580,12 @@ export class TaskRun {
         if (update.content.type !== "text") return;
         const role = update.sessionUpdate === "agent_message_chunk" ? "agent" : "thought";
         this.meter.agentText(update.content.text.length);
-        if (role === "agent") this.currentAgentText += update.content.text;
-        else this.closeAgentMessage();
+        if (role === "agent") {
+          this.currentAgentText += update.content.text;
+          if (update.content.text.trim()) this.turnSaidText = true;
+        } else {
+          this.closeAgentMessage();
+        }
         this.bufferChunk(role, update.content.text);
         return;
       }
@@ -513,6 +593,7 @@ export class TaskRun {
         this.flushChunk();
         this.closeAgentMessage();
         const title = update.title || update.name || "tool";
+        this.turnToolCalls += 1;
         this.toolInfo.set(update.toolCallId, { title, ...(update.kind ? { kind: update.kind } : {}), status: update.status ?? "pending" });
         this.host.emit(this.taskId, { type: "tool_call", id: update.toolCallId, title, ...(update.kind ? { kind: update.kind } : {}), status: update.status ?? "pending" });
         this.setActivity(title);
@@ -621,6 +702,7 @@ export class TaskRun {
 
   private armDeadline(): void {
     this.deadline = Date.now() + this.timeoutMs;
+    this.keepBrowserAwake();
     const tick = (): void => {
       if (this.host.hitl.pendingQuestion(this.taskId)) {
         this.deadlineTimer = setTimeout(tick, 1000);
@@ -638,8 +720,21 @@ export class TaskRun {
     tick();
   }
 
+  /**
+   * While the task is parked on a question, touch the browser every few minutes: agent-browser closes a
+   * session's browser after its idle timeout, which would leave the agent on about:blank once the human answers.
+   */
+  private keepBrowserAwake(): void {
+    this.keepAliveTimer = setInterval(() => {
+      if (!this.host.hitl.pendingQuestion(this.taskId)) return;
+      void this.env?.driver.url().catch((err: unknown) => this.logger.debug("browser keep-alive failed", { error: errorMessage(err) }));
+    }, this.host.deps.browserKeepAliveMs ?? KEEP_ALIVE_MS);
+    this.keepAliveTimer.unref();
+  }
+
   private clearTimers(): void {
     clearTimeout(this.deadlineTimer);
+    clearInterval(this.keepAliveTimer);
     clearTimeout(this.forceTimer);
     clearTimeout(this.chunkTimer);
   }
@@ -649,7 +744,29 @@ export class TaskRun {
     this.host.rpc.revoke(this.taskId);
     await this.vision?.close();
     await this.conn?.close().catch((err: unknown) => this.logger.debug("agent close failed", { error: errorMessage(err) }));
-    await this.env?.cleanup().catch((err: unknown) => this.logger.warn("browser cleanup failed", { error: errorMessage(err) }));
+    if (this.browserSession) this.host.browsers?.done(this.browserSession);
+    const env = this.env;
+    if (!env) return;
+    const lastUrl = await this.readLastUrl(env);
+    if (lastUrl) this.host.store.writeRuntime(this.taskId, { ...this.host.store.readRuntime(this.taskId), lastUrl });
+    if (this.interrupted || !this.host.browsers) {
+      await env.cleanup().catch((err: unknown) => this.logger.warn("browser cleanup failed", { error: errorMessage(err) }));
+      return;
+    }
+    await this.host.browsers.park(this.profile, { taskId: this.taskId, session: this.browserSession, env });
+  }
+
+  private async readLastUrl(env: BrowserEnvironment): Promise<string | undefined> {
+    let timer: NodeJS.Timeout | undefined;
+    const url = await Promise.race([
+      env.driver.url().catch(() => undefined),
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), LAST_URL_MS);
+      }),
+    ]);
+    clearTimeout(timer);
+    const trimmed = url?.trim();
+    return trimmed && !BLANK_PAGE.test(trimmed) ? trimmed : undefined;
   }
 
   private buildOutcome(failure: string | undefined): RunOutcome {
@@ -728,6 +845,7 @@ export class TaskRun {
       vault: deps.vault,
       browser: env.driver,
       redactor: this.redactor,
+      ...(env.headless !== undefined ? { headless: env.headless } : {}),
       ask: (question: NewQuestion, opts?: { signal?: AbortSignal }): Promise<Answer> => hitl.ask(this.taskId, question, opts),
       saveArtifact: (input) => this.saveArtifact(input),
       log: (level, text) => this.host.emit(this.taskId, { type: "log", level, text }),

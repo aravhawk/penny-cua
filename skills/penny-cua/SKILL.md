@@ -80,7 +80,7 @@ Each response leads with `needs_answer` when a question is open. It also has `ne
 | `text` | free text | Missing information. Answer from context if you know it, otherwise ask the user. |
 | `payment` | `approved` or `denied` | Only the user decides, in the Link app. See the next section. |
 
-Relay only what a real person told you or what the user's request clearly implies. Questions expire after `limits.questionTimeoutSec` (default 1800 s). After that the agent continues without the answer or fails.
+Relay only what a real person told you or what the user's request clearly implies. Questions expire after `limits.questionTimeoutSec` (default 14400 s, 4 h). After that the agent continues without the answer or fails; the browser stays open, so `resumeFrom` with the answer picks up on the same page.
 
 ## Payments (Stripe Link)
 

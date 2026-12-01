@@ -21,7 +21,15 @@ export interface BrowserEnvironment {
   mcpServers: McpServerSpec[];
   /** Optional desktop capability report, used for prompt notes. */
   desktop?: DesktopCapabilities;
+  /** True when the browser runs without a window. */
+  headless?: boolean;
+  /** Close the browser and remove per-run files. */
   cleanup(): Promise<void>;
+  /**
+   * Forget this environment without closing its browser, because a later task's environment on the same
+   * browser session has taken it over. Environments without it are never parked.
+   */
+  detach?(): Promise<void>;
 }
 
 interface BrowserFactoryContext {
@@ -30,6 +38,8 @@ interface BrowserFactoryContext {
   /** Per-task tools RPC endpoint and bearer token (for the redacting browser proxy). */
   rpc: { endpoint: string; token: string };
   taskDir: string;
+  /** Browser session to open or attach to. A task that continues another reuses its session. Defaults to one per task. */
+  session?: string;
   /** Writes to the task's event log. */
   log: (level: "info" | "warn", text: string) => void;
 }
@@ -61,4 +71,6 @@ export interface EngineDeps {
   maxWaitMs?: number;
   /** Grace period between asking the agent to stop and killing it. Defaults to 4 s. */
   killGraceMs?: number;
+  /** While a question waits for a human, touch the browser this often so its idle timeout never closes it. Defaults to 5 min. */
+  browserKeepAliveMs?: number;
 }

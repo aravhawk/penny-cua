@@ -28,7 +28,7 @@ penny-cua vault list                              # previews only: ids, kinds, m
 * the calling agent, as `waiting_input` in `get_task` / `wait_task`, answered with `answer_question`;
 * a person, through Telegram or Discord ([DEPLOYMENT.md](DEPLOYMENT.md#notifications)) or `penny-cua tasks answer <task> <value>`.
 
-An unanswered question times out after `limits.questionTimeoutSec` and the agent gets an error result. A `code` answer is never written to disk.
+An unanswered question times out after `limits.questionTimeoutSec` (4 h by default) and the agent gets an error result. A `code` answer is never written to disk.
 
 ## Captchas
 

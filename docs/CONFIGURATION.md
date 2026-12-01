@@ -12,12 +12,13 @@ Values that hold credentials accept a literal, `{"env": "NAME"}`, or `{"vault": 
 | `limits.maxQueued` | 50 | Queue length before `start_task` is refused. |
 | `limits.maxSteps` | 80 | Tool calls per task. |
 | `limits.timeoutSec` | 1200 | Wall clock per task, not counting time spent waiting for a human. |
-| `limits.questionTimeoutSec` | 1800 | How long a question waits for an answer. |
+| `limits.questionTimeoutSec` | 14400 | How long a question waits for an answer (4 h). The task stays parked with its browser open until then; when it expires the task's log says so and the agent is told to go on without the answer. An agent may ask for a longer wait, never a shorter one. |
 | `limits.budgetUsd` | none | Per-task spend cap. |
 | `limits.dailyBudgetUsd` | none | Rolling 24-hour spend cap across tasks. |
 | `browser.headless` | `auto` | `auto` opens a window only when this user has a live Wayland or X11 session (macOS: a GUI login) and otherwise runs headless. `true` always runs headless. `false` asks for a window and still falls back to headless when none exists. The mode picked is logged on every task. `--headless`, `--headed` and `PENNY_CUA_HEADLESS=1\|0\|auto` override it. |
 | `browser.tools` | `lean` | `lean` offers the 17 browser tools tasks use; `full` offers agent-browser's whole core set at about seven times the token cost. |
 | `browser.maxOutputChars` | 6000 | Longest text a browser tool returns to the agent (0 = no cap). |
+| `browser.parkSec` | 1800 | Keep a finished task's browser open this long, so a task with `resumeFrom` continues in the same tab, on the same page. A new task on the same profile closes it first. 0 closes every browser when its task ends; a continuation then reopens the page the earlier task stopped on. |
 | `vision.enabled`, `vision.lowPx`, `vision.maxCalls` | true, 512, 6 | Put an annotated screenshot in front of the agent's own model on rule triggers: small first, full size on a second look at the same page. See [AGENTS.md](AGENTS.md#model-policy). |
 | `vision.model`, `vision.agent`, `vision.timeoutSec` | unset, `command-code`, 60 | Optional: ask this model in its own session instead (for example `z-ai/glm-5.3-flash`). A large model is refused. |
 | `escalation.enabled`, `escalation.effort`, `escalation.steps`, `escalation.maxPerTask`, `escalation.agent` | true, `max`, 8, 2, `command-code` | When the agent is stuck, retry on its own model at this reasoning effort with a screenshot and the failure reason, then restore the effort. |
