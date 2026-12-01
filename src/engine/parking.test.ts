@@ -139,6 +139,47 @@ describe("BrowserParking", () => {
     expect(closedAll).toBe(true);
   });
 
+  it("keeps the profile held when closing a browser fails, until a retry confirms it closed", async () => {
+    const parking = new BrowserParking(60_000, silentLogger);
+    let failures = 2;
+    const a = Object.assign(env(), {
+      cleanup: async () => {
+        a.cleanups += 1;
+        if (failures-- > 0) throw new Error("agent_browser_close timed out");
+      },
+    });
+    await parking.park("default", { taskId: "task_a", session: "pc-task_a", env: a });
+    // Another task needs the profile: the close fails, and so does the immediate check, so nothing may launch.
+    await expect(parking.take("default")).rejects.toThrow(/still held by a browser that could not be closed/);
+    expect(a.cleanups).toBe(1);
+    // The next attempt retries the close; it fails again, so the profile is still held.
+    await expect(parking.take("default")).rejects.toThrow(/could not be closed/);
+    // Once a retry succeeds, the profile is free.
+    await expect(parking.take("default")).resolves.toBeUndefined();
+    expect(a.cleanups).toBe(3);
+    await expect(parking.take("default")).resolves.toBeUndefined();
+    expect(a.cleanups).toBe(3);
+  });
+
+  it("keeps the profile held when a parked browser's close fails at expiry", async () => {
+    vi.useFakeTimers();
+    const parking = new BrowserParking(1_000, silentLogger);
+    let fail = true;
+    const a = Object.assign(env(), {
+      cleanup: async () => {
+        a.cleanups += 1;
+        if (fail) throw new Error("agent-browser reported an error");
+      },
+    });
+    await parking.park("default", { taskId: "task_a", session: "pc-task_a", env: a });
+    await vi.advanceTimersByTimeAsync(1_001);
+    expect(a.cleanups).toBe(1);
+    fail = true;
+    await expect(parking.take("default", { session: "pc-task_b", taskId: "task_b" })).rejects.toThrow(/could not be closed/);
+    fail = false;
+    await expect(parking.take("default")).resolves.toBeUndefined();
+  });
+
   it("does not hand a parked browser to a continuation that asked for the other mode", async () => {
     const parking = new BrowserParking(60_000, silentLogger);
     const a = Object.assign(env(), { headless: true });
@@ -406,13 +447,24 @@ describe("browser ownership across continuations and profiles", () => {
   });
 });
 
+describe("allowedDomains before the agent starts", () => {
+  it("moves a browser off a forbidden page even when nothing was taken over or restored (a crashed daemon's leftover browser)", async () => {
+    // The session's browser outlived a crashed daemon and still shows a page this task forbids.
+    const { factory, launches } = sessionFactory({ onLaunch: (launch, p) => void p.set(launch.session ?? "", "https://evil.example.invalid/left-open") });
+    const h = harness({ script: { turns: [[finish("done")]] }, deps: { browserFactory: factory } });
+    const task = await h.run({ allowedDomains: ["shop.example.test"], startUrl: "https://shop.example.test/" });
+    expect(task.status).toBe("succeeded");
+    expect(launches[0]?.driver.calls).toContainEqual({ method: "open", args: ["about:blank"] });
+  });
+});
+
 describe("the page kept for a continuation", () => {
   // Synthetic, assembled at runtime; nothing here is a real credential.
   const fakeToken = ["placeholder", "value", "0000"].join("-");
 
   it("keeps plain page addresses", () => {
     const redact = (t: string) => t;
-    for (const url of [shopUrl, "https://shop.example.test/orders/123e4567-e89b-12d3-a456-426614174000", "https://shop.example.test/search?q=shoes&page=2#reviews"]) expect(resumableUrl(url, redact), url).toBe(url);
+    for (const url of [shopUrl, "https://shop.example.test/orders/123e4567-e89b-12d3-a456-426614174000", "https://shop.example.test/search?q=shoes&page=2#reviews", "https://shop.example.test/app#/cart/items", "https://shop.example.test/blog/authors"]) expect(resumableUrl(url, redact), url).toBe(url);
   });
 
   it("drops addresses that carry credentials or a registered secret", () => {
@@ -435,6 +487,17 @@ describe("the page kept for a continuation", () => {
       `https://shop.example.test/p?to=${encodeURIComponent(["someone", "example.test"].join("@"))}`,
       "https://shop.example.test/p?x=hunter-placeholder",
       "https://shop.example.test/hunter%2Dplaceholder",
+      // Compound credential routes, client-side routes in the fragment, and signed keys with colons.
+      "https://shop.example.test/verify-email/123e4567-e89b-12d3-a456-426614174000",
+      "https://shop.example.test/password-reset/123e4567-e89b-12d3-a456-426614174000",
+      "https://shop.example.test/accept-invite/123e4567-e89b-12d3-a456-426614174000",
+      "https://shop.example.test/email-login/123e4567-e89b-12d3-a456-426614174000",
+      "https://shop.example.test/account/acceptInvite/short",
+      "https://shop.example.test/sign_in/next",
+      "https://shop.example.test/app#/verify/123e4567-e89b-12d3-a456-426614174000",
+      "https://shop.example.test/app#!/reset-password?id=7",
+      `https://shop.example.test/accounts/confirm-email/MTI:1aB2cD:${"x9".repeat(14)}`,
+      `https://shop.example.test/files/MTI:1aB2cD:${"x9".repeat(14)}`,
       "file:///tmp/x",
       "javascript:void(0)",
     ]) expect(resumableUrl(url, redact), url).toBeUndefined();

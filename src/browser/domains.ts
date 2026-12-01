@@ -98,6 +98,7 @@ const URL_ARGS: Record<string, string> = {
   agent_browser_read: "url",
 };
 const READ = "agent_browser_read";
+const TAB_LIST = "agent_browser_tab_list";
 
 const blocked = (text: string): CallToolResult => ({ isError: true, content: [{ type: "text", text }] });
 
@@ -177,7 +178,26 @@ export class NavigationGuard {
     if (name === READ) return this.read(args, upstream);
     const result = await upstream();
     const escaped = await this.enforce();
-    return escaped ? blocked(escaped) : result;
+    if (escaped) return blocked(escaped);
+    return name === TAB_LIST ? this.filterTabs(result) : result;
+  }
+
+  /**
+   * tab_list names every tab, including background tabs on sites outside the list (one left by an earlier
+   * task, say): their address and title are replaced with a note. A list the guard cannot read is withheld.
+   */
+  private filterTabs(result: CallToolResult): CallToolResult {
+    if (result.isError) return result;
+    const response = (result.structuredContent as { response?: { data?: { tabs?: unknown } } } | undefined)?.response;
+    const tabs = response?.data?.tabs;
+    if (!Array.isArray(tabs)) return blocked("penny-cua withheld the tab list: it could not check the tabs against this task's allowedDomains.");
+    const shown = tabs.map((tab: unknown) => {
+      const t = typeof tab === "object" && tab !== null ? (tab as Record<string, unknown>) : {};
+      if (typeof t["url"] === "string" && this.allows(t["url"])) return t;
+      return { tabId: t["tabId"], active: t["active"], hidden: "outside this task's allowedDomains" };
+    });
+    const data = { tabs: shown };
+    return { content: [{ type: "text", text: JSON.stringify({ data, error: null, success: true }, null, 2) }], structuredContent: { response: { data, error: null, success: true } } };
   }
 
   /** `read` fetches without moving the browser: check the tab it reads (no url) and the page it ended on. */

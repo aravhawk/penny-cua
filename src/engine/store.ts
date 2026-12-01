@@ -94,26 +94,46 @@ export class TaskStore {
   }
 
   /**
-   * Writes task.json redacted, except the callback secret, which later webhook deliveries sign with. While the
-   * task can still run, a prompt that redaction changed is also kept as written in `execution.json` (0600, like
-   * task.json, in the 0700 task directory), so the agent still gets it after a daemon restart; task.json, the
-   * API and the CLI only ever see the redacted copy. The file is removed once the task ends.
+   * Writes task.json redacted, except the callback secret, which later webhook deliveries sign with.
+   *
+   * `executionPrompt` is the prompt the agent must get (the task object may hold only the redacted copy after a
+   * restart). While the task can still run and that prompt differs from the redacted one, it is kept as written
+   * in `execution.json` (0600, like task.json, in the 0700 task directory) together with the redacted form it
+   * belongs to; task.json, the API and the CLI only ever see the redacted copy. Writes are ordered so that an
+   * interruption at any point is recoverable by {@link recoverExecutionPrompt}: execution.json is written before
+   * task.json, and removed only after task.json is written.
    */
-  save(task: Task): void {
+  save(task: Task, executionPrompt: string = task.spec.prompt): void {
     const dir = this.taskDir(task.id);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     const { callbackSecret, ...spec } = task.spec;
     const stored = this.redactor.redactValue({ ...task, spec });
-    writeJsonFile(join(dir, "task.json"), callbackSecret ? { ...stored, spec: { ...stored.spec, callbackSecret } } : stored);
     const execution = join(dir, EXECUTION_FILE);
-    if (!isTerminal(task.status) && stored.spec.prompt !== task.spec.prompt) writeJsonFile(execution, { prompt: task.spec.prompt });
-    else rmSync(execution, { force: true });
+    const keep = !isTerminal(task.status) && executionPrompt !== stored.spec.prompt;
+    if (keep) writeJsonFile(execution, { prompt: executionPrompt, public: stored.spec.prompt });
+    writeJsonFile(join(dir, "task.json"), callbackSecret ? { ...stored, spec: { ...stored.spec, callbackSecret } } : stored);
+    if (!keep) rmSync(execution, { force: true });
   }
 
-  /** The prompt as written for a task that can still run, when redaction changed it in task.json (engine use only). */
-  readExecutionPrompt(id: string): string | undefined {
-    const prompt = readJsonFile<{ prompt?: unknown }>(join(this.taskDir(id), EXECUTION_FILE), {}).prompt;
-    return typeof prompt === "string" ? prompt : undefined;
+  /**
+   * At engine start: the prompt as written for `task` (engine use only, never for views), after reconciling an
+   * interrupted {@link save}. A task that has ended loses its execution.json. When execution.json is newer than
+   * task.json (the save stopped between the two writes), task.json is brought up to the redacted prompt it
+   * recorded. Returns undefined when there is no private copy.
+   */
+  recoverExecutionPrompt(task: Task): string | undefined {
+    const file = join(this.taskDir(task.id), EXECUTION_FILE);
+    if (!existsSync(file)) return undefined;
+    const record = readJsonFile<{ prompt?: unknown; public?: unknown }>(file, {});
+    if (isTerminal(task.status) || typeof record.prompt !== "string") {
+      rmSync(file, { force: true });
+      return undefined;
+    }
+    if (typeof record.public === "string" && record.public !== task.spec.prompt) {
+      task.spec = { ...task.spec, prompt: record.public };
+      this.save(task, record.prompt);
+    }
+    return record.prompt;
   }
 
   readRuntime(id: string): TaskRuntimeState {

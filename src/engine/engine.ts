@@ -36,9 +36,12 @@ const MAX_PROMPT_CHARS = 50_000;
 const MAX_MESSAGE_CHARS = 8_000;
 
 interface Entry {
+  /** The task as the API shows it (views redact it further). After a restart its prompt is the redacted copy. */
   task: Task;
   run?: TaskRun;
   recovery?: { unansweredQuestion?: string };
+  /** The prompt as written, when `task` holds only the redacted copy (from execution.json after a restart). Runner only. */
+  executionPrompt?: string;
 }
 
 function profileOf(task: Task): string {
@@ -124,10 +127,9 @@ class TaskEngine implements PennyEngine {
     await this.rpc.start();
     for (const task of this.store.loadAll()) {
       if (task.spec.callbackSecret) this.deps.redactor.add(task.spec.callbackSecret);
-      // task.json holds the redacted prompt; the agent gets the prompt as written (views stay redacted).
-      const prompt = isTerminal(task.status) ? undefined : this.store.readExecutionPrompt(task.id);
-      if (prompt !== undefined) task.spec = { ...task.spec, prompt };
-      this.entries.set(task.id, { task });
+      // task.json holds the redacted prompt and stays the public task; the prompt as written goes to the runner only.
+      const executionPrompt = this.store.recoverExecutionPrompt(task);
+      this.entries.set(task.id, { task, ...(executionPrompt !== undefined ? { executionPrompt } : {}) });
     }
     this.recover();
     for (const notifier of this.deps.notifiers ?? []) {
@@ -259,6 +261,7 @@ class TaskEngine implements PennyEngine {
     if (entry.task.status === "queued" || !entry.run) {
       this.update(id, (t) => {
         t.spec = { ...t.spec, prompt: `${t.spec.prompt}\n\nAdditional instruction: ${message}` };
+        if (entry.executionPrompt !== undefined) entry.executionPrompt = `${entry.executionPrompt}\n\nAdditional instruction: ${message}`;
       });
     } else {
       entry.run.enqueueMessage(message);
@@ -408,7 +411,7 @@ class TaskEngine implements PennyEngine {
     const entry = this.require(id);
     const before = entry.task.status;
     mutate(entry.task);
-    this.store.save(entry.task);
+    this.store.save(entry.task, entry.executionPrompt);
     if (entry.task.status !== before) {
       const { status, error } = entry.task;
       this.emit(id, { type: "status", status, ...(error && isTerminal(status) ? { error } : {}) });
@@ -471,7 +474,7 @@ class TaskEngine implements PennyEngine {
       update: (id, mutate) => this.update(id, mutate),
       emit: (id, body) => this.emit(id, body),
     };
-    const run = new TaskRun(host, entry.task, entry.recovery ? { recovery: entry.recovery } : {});
+    const run = new TaskRun(host, entry.task, { ...(entry.recovery ? { recovery: entry.recovery } : {}), ...(entry.executionPrompt !== undefined ? { prompt: entry.executionPrompt } : {}) });
     entry.run = run;
     entry.recovery = undefined;
     this.update(entry.task.id, (t) => {

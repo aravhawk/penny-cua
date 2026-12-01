@@ -107,16 +107,51 @@ export interface ProxyOptions {
   allowedDomains?: readonly string[];
 }
 
-/** Arguments that would point a call at another agent-browser session or browser, dropped under an allowlist. */
-const SESSION_ARGS = new Set(["session", "relaunch", "extraArgs", "headed"]);
-
-/** Tools that only read browser state and cannot move it to another page. */
-const PASSIVE = new Set(["agent_browser_get_url", "agent_browser_get_title", "agent_browser_tab_list"]);
+/**
+ * Under an allowlist, the only tools and arguments the agent may use, in either tool set. Everything else is
+ * refused or dropped: `session`, `relaunch`, `extraArgs`, `headed`, `restore`, `capture`, `allowedDomains`,
+ * `webgpu`/`webmcp`, screenshot paths and `close {all}` would reach another browser session or its saved state,
+ * relaunch the browser, or change the policy, and the flow tools fetch over HTTP outside the page the guard
+ * checks.
+ */
+const GUARDED_ARGUMENTS: Record<string, readonly string[]> = {
+  agent_browser_open: ["url", "timeoutMs"],
+  agent_browser_read: ["url", "filter", "llms", "outline", "raw", "readTimeoutMs", "requireMd", "timeoutMs"],
+  agent_browser_snapshot: ["compact", "delta", "depth", "full", "includeUrls", "interactive", "selector"],
+  agent_browser_click: ["button", "human", "modifiers", "newTab", "selector"],
+  agent_browser_dblclick: ["selector", "human"],
+  agent_browser_fill: ["selector", "text"],
+  agent_browser_type: ["clear", "delayMs", "selector", "text"],
+  agent_browser_press: ["key"],
+  agent_browser_check: ["selector"],
+  agent_browser_uncheck: ["selector"],
+  agent_browser_select: ["by", "selector", "values"],
+  agent_browser_scroll: ["amount", "direction", "selector"],
+  agent_browser_wait_ms: ["ms", "timeoutMs"],
+  agent_browser_wait_for_selector: ["selector", "state", "timeoutMs", "waitTimeoutMs"],
+  agent_browser_wait_for_text: ["text", "timeoutMs", "waitTimeoutMs"],
+  agent_browser_wait_for_load: ["state", "timeoutMs", "waitTimeoutMs"],
+  agent_browser_screenshot: ["annotate", "format", "fullPage", "ifChanged", "quality", "selector", "threshold"],
+  agent_browser_get_text: ["selector"],
+  agent_browser_get_url: [],
+  agent_browser_get_title: [],
+  agent_browser_eval: ["script", "timeoutMs"],
+  agent_browser_close: [],
+  agent_browser_back: ["timeoutMs"],
+  agent_browser_forward: ["timeoutMs"],
+  agent_browser_reload: ["timeoutMs"],
+  agent_browser_tab_new: ["url", "label", "timeoutMs"],
+  agent_browser_tab_list: [],
+  agent_browser_tab_switch: ["tab"],
+  agent_browser_tab_close: ["tab"],
+  [BATCH_TOOL]: ["actions"],
+  [FORM_TOOL]: ["fields", "submit"],
+};
 
 /** `call` behind `guard` (see {@link NavigationGuard}); `call` itself when the task has no allowlist. */
 export function guardedCall(call: UpstreamCall, guard: NavigationGuard): UpstreamCall {
   if (!guard.active) return call;
-  return (name, args) => (PASSIVE.has(name) ? call(name, args) : guard.run(name, args, () => call(name, args)));
+  return (name, args) => guard.run(name, args, () => call(name, args));
 }
 
 export type HandlerOptions = Pick<ProxyOptions, "redact" | "onActions" | "vision" | "lean" | "maxOutputChars" | "allowedDomains">;
@@ -155,9 +190,14 @@ export function createCallHandler(opts: HandlerOptions, rawCall: UpstreamCall): 
   const textOf = (result: CallToolResult): string => result.content.map((part) => (part.type === "text" ? part.text : "")).join("\n").trim();
   return async (name, given) => {
     let args: Record<string, unknown> = given ?? {};
-    // Under an allowlist the agent may only drive this task's own browser session: in the full tool set every
-    // tool takes `session`, which would aim a call (and the guard's own URL check) at another browser.
-    if (guard.active) args = Object.fromEntries(Object.entries(args).filter(([key]) => !SESSION_ARGS.has(key)));
+    // Under an allowlist the agent may only drive this task's own browser session, through the tools and
+    // arguments the guard understands: in the full tool set every tool takes `session`, and some take
+    // `restore`, `all` or similar, which would reach another browser or bypass the page check.
+    if (guard.active) {
+      const permitted = GUARDED_ARGUMENTS[name];
+      if (!permitted) return { isError: true, content: [{ type: "text", text: `${name} is not available while this task has allowedDomains` }] };
+      args = Object.fromEntries(Object.entries(args).filter(([key]) => permitted.includes(key)));
+    }
     // Checked whole before anything runs: a batch whose later step opens a disallowed site must not run its earlier steps.
     const refused = guard.check(name, args);
     if (refused) return redactResult(refused, opts.redact);

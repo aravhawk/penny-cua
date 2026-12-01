@@ -58,6 +58,8 @@ export interface RunHost {
 
 export interface RunOptions {
   recovery?: { unansweredQuestion?: string };
+  /** The prompt as written, when the task object holds only the redacted copy (after a daemon restart). */
+  prompt?: string;
 }
 
 const MIME_BY_EXT: Record<string, string> = {
@@ -373,10 +375,12 @@ export class TaskRun {
     await conn.applyModel(this.baseModel, session.configOptions);
     if (this.ended || this.interrupted) return;
 
-    if (handover) await this.keepWithinAllowlist(task.spec);
+    // Whatever the browser shows when the agent starts must be inside allowedDomains: a taken-over browser, a
+    // restored page that now redirects, or a still-running browser of the same session name that a crashed
+    // daemon left behind (daemon-side tools such as ask_human screenshots use it directly, outside the proxy).
+    await this.keepWithinAllowlist(task.spec);
     if (continued?.lastUrl && !task.spec.startUrl && !this.ended) {
       await this.restorePage(continued.lastUrl, task.spec);
-      // The saved page was allowed, but it may redirect elsewhere now; check where the browser really is.
       await this.keepWithinAllowlist(task.spec);
     }
     if (this.ended || this.interrupted) return;
@@ -384,7 +388,7 @@ export class TaskRun {
     this.armDeadline();
     const prev = task.spec.resumeFrom ? this.host.getTask(task.spec.resumeFrom) : undefined;
     const firstPrompt = buildPrompt({
-      spec: task.spec,
+      spec: this.opts.prompt !== undefined ? { ...task.spec, prompt: this.opts.prompt } : task.spec,
       limits: { maxSteps: this.maxSteps, timeoutSec: this.timeoutMs / 1000, ...(this.budgetUsd !== undefined ? { budgetUsd: this.budgetUsd } : {}) },
       skillsDir: this.host.deps.paths.skillsDir,
       toolNames: this.toolNames,

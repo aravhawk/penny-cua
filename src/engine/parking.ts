@@ -1,4 +1,4 @@
-import { errorMessage } from "../util/errors.js";
+import { errorMessage, PennyError } from "../util/errors.js";
 import type { Logger } from "../util/logger.js";
 import type { BrowserEnvironment } from "./deps.js";
 
@@ -23,6 +23,8 @@ export class BrowserParking {
   private readonly parked = new Map<string, Parked>();
   /** Browsers being closed, per profile: the profile is not free until Chromium has let go of it. */
   private readonly closing = new Map<string, Promise<void>>();
+  /** Browsers whose close failed (an error or no answer): the profile stays held until a retry confirms it. */
+  private readonly unclosed = new Map<string, BrowserEnvironment>();
 
   constructor(
     private readonly ttlMs: number,
@@ -54,6 +56,7 @@ export class BrowserParking {
    */
   async take(profile: string, want?: { session: string; taskId: string; headless?: boolean }): Promise<BrowserEnvironment | undefined> {
     await this.settled(profile);
+    await this.retryUnclosed(profile);
     const entry = this.parked.get(profile);
     if (!entry) return undefined;
     this.parked.delete(profile);
@@ -61,6 +64,7 @@ export class BrowserParking {
     const sameMode = want?.headless === undefined || entry.env.headless === undefined || entry.env.headless === want.headless;
     if (want && entry.session === want.session && entry.taskId === want.taskId && sameMode) return entry.env;
     await this.close(profile, entry.env);
+    await this.retryUnclosed(profile, false);
     return undefined;
   }
 
@@ -69,10 +73,30 @@ export class BrowserParking {
     return this.parked.get(profile)?.taskId;
   }
 
-  /** Close every parked browser and wait for every close in progress (daemon shutdown). */
+  /** Close every parked browser and wait for every close in progress (daemon shutdown). Failures are logged. */
   async closeAll(): Promise<void> {
     await Promise.all([...this.parked.keys()].map((profile) => this.release(profile)));
     await Promise.all([...this.closing.values()]);
+    for (const profile of [...this.unclosed.keys()]) await this.retryUnclosed(profile).catch((err: unknown) => this.logger.warn("browser still open at shutdown", { profile, error: errorMessage(err) }));
+  }
+
+  /**
+   * A browser on `profile` whose close failed still holds the profile: try once more (when `retry`), and throw
+   * when it is still not confirmed closed, so no task launches another Chromium on that profile.
+   */
+  private async retryUnclosed(profile: string, retry = true): Promise<void> {
+    const env = this.unclosed.get(profile);
+    if (!env) return;
+    if (retry) {
+      try {
+        await env.cleanup();
+        this.unclosed.delete(profile);
+        return;
+      } catch (err) {
+        this.logger.warn("browser close retry failed", { profile, error: errorMessage(err) });
+      }
+    }
+    throw new PennyError(`the browser profile "${profile}" is still held by a browser that could not be closed; stop it (penny-cua restart) and run the task again`, "browser_busy", 409);
   }
 
   private async release(profile: string): Promise<void> {
@@ -92,7 +116,14 @@ export class BrowserParking {
     const previous = this.closing.get(profile) ?? Promise.resolve();
     const done: Promise<void> = previous
       .then(() => env.cleanup())
-      .catch((err: unknown) => this.logger.warn("browser cleanup failed", { error: errorMessage(err) }))
+      .then(
+        () => undefined,
+        (err: unknown) => {
+          // Not confirmed closed: keep the profile held by this browser until a retry succeeds.
+          this.unclosed.set(profile, env);
+          this.logger.warn("browser cleanup failed", { profile, error: errorMessage(err) });
+        },
+      )
       .finally(() => {
         if (this.closing.get(profile) === done) this.closing.delete(profile);
       });
@@ -103,13 +134,32 @@ export class BrowserParking {
 
 /** Query and fragment parameters that carry credentials (sign-in tokens, magic links, OAuth codes, signatures). */
 const CREDENTIAL_PARAM = /token|code|key|secret|pass|pwd|auth|session|sid|sig|otp|magic|jwt|nonce|ticket|credential|login|state|hash|access|refresh/i;
-/** Path words of sign-in, verification and reset links: such a URL is a credential whatever its token looks like. */
-const CREDENTIAL_ROUTE = /^(?:magic|magic-?link|verify|verification|confirm|confirmation|activate|activation|reset|reset-?password|password|recover|recovery|sign-?in|log-?in|auth|authorize|oauth2?|callback|sso|saml|token|tokens|invite|invitation|otp|2fa|mfa|one-?time|unsubscribe|session|sessions)$/i;
+/**
+ * Words of sign-in, verification, reset and invite links. A path segment (of the path, or of a client-side route
+ * in the fragment) containing one, alone or inside a compound such as `verify-email`, `password_reset`,
+ * `acceptInvite` or `sign-in`, makes the URL a credential whatever its token looks like.
+ */
+const CREDENTIAL_WORDS = new Set([
+  "verify", "verification", "confirm", "confirmation", "activate", "activation", "reset", "password", "passwd", "recover", "recovery",
+  "invite", "invites", "invitation", "login", "logon", "signin", "signon", "magic", "magiclink", "token", "tokens", "auth", "authorize",
+  "authorization", "oauth", "oauth2", "callback", "sso", "saml", "otp", "2fa", "mfa", "onetime", "unsubscribe", "session", "sessions",
+]);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-/** A path segment that looks like a token (a JWT, or a long opaque string) rather than a page name. */
+
+/** True when a decoded path segment names a credential route (see {@link CREDENTIAL_WORDS}). */
+function credentialSegment(segment: string): boolean {
+  const parts = segment
+    .split(/[-_.~:+\s]+|(?<=[a-z0-9])(?=[A-Z])/)
+    .map((part) => part.toLowerCase())
+    .filter(Boolean);
+  return parts.some((part, i) => CREDENTIAL_WORDS.has(part) || CREDENTIAL_WORDS.has(part + (parts[i + 1] ?? "")));
+}
+
+/** A path segment that looks like a token (a JWT, a signed key such as `MTI:1uB5Xx:...`, or a long opaque string) rather than a page name. */
 function tokenLike(segment: string): boolean {
   if (/^eyJ[\w-]{4,}\.[\w-]{4,}/.test(segment)) return true;
-  return segment.length >= 32 && /^[\w\-.~%]+$/.test(segment) && /\d/.test(segment) && /[a-z]/i.test(segment) && !UUID.test(segment);
+  if (/^[\w-]+(?::[\w-]+){2,}$/.test(segment)) return true;
+  return segment.length >= 32 && /^[\w\-.~%:]+$/.test(segment) && /\d/.test(segment) && /[a-z]/i.test(segment) && !UUID.test(segment);
 }
 
 function decode(text: string): string | undefined {
@@ -141,15 +191,18 @@ export function resumableUrl(url: string, redact: (text: string) => string): str
   if (parsed.username || parsed.password) return undefined;
   const decodedWhole = decode(trimmed);
   if (decodedWhole === undefined || redact(decodedWhole) !== decodedWhole || decodedWhole.includes("@")) return undefined;
-  const hashParams = new URLSearchParams(parsed.hash.replace(/^#/, ""));
-  for (const params of [parsed.searchParams, hashParams]) {
+  // A fragment is either parameters (`#access_token=...`) or a client-side route (`#/verify/<id>?x=1`, `#!/...`).
+  const fragment = parsed.hash.replace(/^#/, "");
+  const routed = /^!?\//.test(fragment);
+  const [fragmentPath = "", fragmentQuery = ""] = routed ? fragment.replace(/^!/, "").split(/\?(.*)/s) : ["", fragment];
+  for (const params of [parsed.searchParams, new URLSearchParams(fragmentQuery)]) {
     for (const [name, value] of params) {
       if (CREDENTIAL_PARAM.test(name) || tokenLike(value) || UUID.test(value) || value.includes("@") || redact(value) !== value || redact(name) !== name) return undefined;
     }
   }
-  for (const raw of parsed.pathname.split("/")) {
+  for (const raw of [...parsed.pathname.split("/"), ...fragmentPath.split("/")]) {
     const segment = decode(raw);
-    if (segment === undefined || CREDENTIAL_ROUTE.test(segment) || tokenLike(raw) || redact(segment) !== segment || segment.includes("@")) return undefined;
+    if (segment === undefined || credentialSegment(segment) || tokenLike(raw) || tokenLike(segment) || redact(segment) !== segment || segment.includes("@")) return undefined;
   }
   return trimmed;
 }

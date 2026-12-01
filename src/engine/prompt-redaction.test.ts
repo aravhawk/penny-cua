@@ -1,7 +1,8 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createHarness, type Harness } from "../../tests/helpers/engine-harness.js";
+import { EMPTY_USAGE } from "../types.js";
 import { SecretRedactor } from "../util/redact.js";
 import { TaskStore } from "./store.js";
 
@@ -69,11 +70,14 @@ describe("prompt redaction", () => {
     // What the CLI reads from disk (no daemon, no redactor) is still the redacted copy.
     expect(new TaskStore(join(first.home, "tasks"), new SecretRedactor()).get(queued.id)?.spec.prompt).toBe("Second task: subscribe [REDACTED]");
 
-    const second = createHarness({ home: first.home, script: { turns: [[{ call: "penny.finish_task", args: { outcome: "success", summary: "subscribed" } }]] } });
+    // A fresh daemon: its redactor does not know the email yet (vault values register later, asynchronously).
+    const second = createHarness({ home: first.home, script: { turns: [[{ sleep: 500 }, { call: "penny.finish_task", args: { outcome: "success", summary: "subscribed" } }]] } });
     harnesses.push(second);
-    second.redactor.add(EMAIL);
     await second.engine.start();
+    expect((await second.engine.getTask(queued.id))?.spec.prompt).toBe("Second task: subscribe [REDACTED]");
+    expect(JSON.stringify(await second.engine.listTasks())).not.toContain(EMAIL);
     const done = await second.engine.waitTask(queued.id, { timeoutMs: 30_000 });
+    expect(readFileSync(join(dir, "task.json"), "utf8")).not.toContain(EMAIL);
     expect(done.status).toBe("succeeded");
     expect(done.spec.prompt).toBe("Second task: subscribe [REDACTED]");
     expect((await second.engine.listTasks()).find((t) => t.id === queued.id)?.spec.prompt).toBe("Second task: subscribe [REDACTED]");
@@ -81,5 +85,57 @@ describe("prompt redaction", () => {
     expect(sent.some((p) => p.includes(`Second task: subscribe ${EMAIL}`))).toBe(true);
     // The private copy is gone once the task has ended.
     expect(existsSync(join(dir, "execution.json"))).toBe(false);
+  });
+
+  describe("after a save that a crash cut short", () => {
+    const seedQueued = (home: string, id: string, prompt: string): TaskStore => {
+      const redactor = new SecretRedactor();
+      redactor.add(EMAIL);
+      const store = new TaskStore(join(home, "tasks"), redactor);
+      store.save({ id, spec: { prompt }, status: "queued", agent: "mock", createdAt: new Date().toISOString(), usage: { ...EMPTY_USAGE } });
+      return store;
+    };
+
+    it("uses execution.json when it was written but task.json was not (a steering message was being added)", async () => {
+      const h = createHarness({ script: { turns: [[{ call: "penny.finish_task", args: { outcome: "success", summary: "ok" } }]] } });
+      harnesses.push(h);
+      const dir = join(h.home, "tasks", "task_cut1");
+      seedQueued(h.home, "task_cut1", `Subscribe ${EMAIL}`);
+      // Step one of the next save (prompt plus a steering message) reached disk; task.json still has the old prompt.
+      writeFileSync(join(dir, "execution.json"), JSON.stringify({ prompt: `Subscribe ${EMAIL}\n\nAdditional instruction: weekly`, public: "Subscribe [REDACTED]\n\nAdditional instruction: weekly" }), { mode: 0o600 });
+      await h.engine.start();
+      const done = await h.engine.waitTask("task_cut1", { timeoutMs: 30_000 });
+      expect(done.status).toBe("succeeded");
+      expect(done.spec.prompt).toBe("Subscribe [REDACTED]\n\nAdditional instruction: weekly");
+      expect(readFileSync(join(dir, "task.json"), "utf8")).not.toContain(EMAIL);
+      const sent = h.mockLog().filter((e) => e.type === "prompt").map((e) => String(e["text"]));
+      expect(sent.some((p) => p.includes(`Subscribe ${EMAIL}\n\nAdditional instruction: weekly`))).toBe(true);
+      expect(existsSync(join(dir, "execution.json"))).toBe(false);
+    });
+
+    it("uses execution.json when task.json was written in the same save (nothing was cut)", async () => {
+      const h = createHarness({ script: { turns: [[{ call: "penny.finish_task", args: { outcome: "success", summary: "ok" } }]] } });
+      harnesses.push(h);
+      seedQueued(h.home, "task_cut2", `Subscribe ${EMAIL}`);
+      await h.engine.start();
+      expect((await h.engine.waitTask("task_cut2", { timeoutMs: 30_000 })).status).toBe("succeeded");
+      expect(h.mockLog().some((e) => e.type === "prompt" && String(e["text"]).includes(`Subscribe ${EMAIL}`))).toBe(true);
+    });
+
+    it("removes a plaintext execution.json left behind by a task that had already ended", async () => {
+      const h = createHarness({ script: { turns: [] } });
+      harnesses.push(h);
+      const dir = join(h.home, "tasks", "task_cut3");
+      seedQueued(h.home, "task_cut3", `Subscribe ${EMAIL}`);
+      const sidecar = readFileSync(join(dir, "execution.json"), "utf8");
+      // task.json reached its terminal state; the removal of execution.json did not happen.
+      const redactor = new SecretRedactor();
+      redactor.add(EMAIL);
+      new TaskStore(join(h.home, "tasks"), redactor).save({ id: "task_cut3", spec: { prompt: `Subscribe ${EMAIL}` }, status: "succeeded", agent: "mock", createdAt: new Date().toISOString(), usage: { ...EMPTY_USAGE } });
+      writeFileSync(join(dir, "execution.json"), sidecar, { mode: 0o600 });
+      await h.engine.start();
+      expect(existsSync(join(dir, "execution.json"))).toBe(false);
+      expect((await h.engine.getTask("task_cut3"))?.spec.prompt).toBe("Subscribe [REDACTED]");
+    });
   });
 });

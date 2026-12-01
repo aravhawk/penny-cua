@@ -47,6 +47,16 @@ function fakeUpstream(start = "https://shop.example.test/") {
       }
       case "agent_browser_snapshot":
         return { content: [{ type: "text", text: `- heading "page at ${state.url}" [ref=e1]` }] };
+      case "agent_browser_get_title":
+        return { content: [{ type: "text", text: `title of ${state.url}` }] };
+      case "agent_browser_tab_list": {
+        const tabs = [
+          { tabId: "t1", active: true, title: `title of ${state.url}`, url: state.url },
+          { tabId: "t2", active: false, title: "Private: order 4242", url: "https://evil.example.invalid/orders/4242?ref=private" },
+        ];
+        const data = { tabs };
+        return { content: [{ type: "text", text: JSON.stringify({ data, success: true }) }], structuredContent: { response: { success: true, data } } };
+      }
       default:
         return { content: [{ type: "text", text: "ok" }] };
     }
@@ -256,6 +266,60 @@ describe("allowedDomains guard in the proxy's call handler", () => {
     const sent = up.state.args.filter((_, i) => up.state.ran[i] === "agent_browser_open" || up.state.ran[i] === "agent_browser_get_text");
     expect(sent).toEqual([{ url: "https://shop.example.test/" }, { selector: "body" }]);
     expect(up.state.args.every((a) => !("session" in a))).toBe(true);
+  });
+
+  it("under an allowlist, refuses the full tool set's flow and profile tools, which fetch or list outside the guarded page", async () => {
+    const { up, handle } = handler(["shop.example.test"], undefined, { lean: false });
+    for (const [name, args] of [
+      ["agent_browser_flow_run", { name: "export", origin: "https://evil.example.invalid" }],
+      ["agent_browser_flow_save", { name: "x", from: "a", to: "b" }],
+      ["agent_browser_flow_list", { origin: "https://evil.example.invalid" }],
+      ["agent_browser_flow_steps", {}],
+      ["agent_browser_tools_profiles", {}],
+    ] as const) {
+      const res = await handle(name, { ...args });
+      expect(res.isError, name).toBe(true);
+      expect(text(res), name).toMatch(/not available while this task has allowedDomains/);
+    }
+    expect(up.state.ran).toEqual([]);
+  });
+
+  it("under an allowlist, drops close-all, restore, capture and allowedDomains before they reach agent-browser", async () => {
+    const { up, handle } = handler(["shop.example.test"], undefined, { lean: false });
+    await handle("agent_browser_close", { all: true });
+    await handle("agent_browser_open", { url: "https://shop.example.test/", restore: "someone-elses-key", capture: "flow", allowedDomains: ["evil.example.invalid"], webgpu: true });
+    await handle("agent_browser_tab_new", { url: "https://shop.example.test/b", restore: "someone-elses-key", capture: "flow", label: "b" });
+    await handle("agent_browser_read", { url: "https://shop.example.test/c", allowedDomains: ["evil.example.invalid"], extraArgs: ["--session", "x"] });
+    await handle("agent_browser_screenshot", { path: "/tmp/elsewhere.png", screenshotDir: "/tmp" });
+    const sent = (tool: string) => up.state.args.filter((_, i) => up.state.ran[i] === tool);
+    expect(sent("agent_browser_close")).toEqual([{}]);
+    expect(sent("agent_browser_open")).toEqual([{ url: "https://shop.example.test/" }]);
+    expect(sent("agent_browser_tab_new")).toEqual([{ url: "https://shop.example.test/b", label: "b" }]);
+    expect(sent("agent_browser_read")).toEqual([{ url: "https://shop.example.test/c" }]);
+    expect(sent("agent_browser_screenshot")).toEqual([{}]);
+  });
+
+  it("hides background tabs outside the allowlist from tab_list", async () => {
+    const { handle } = handler(["shop.example.test"]);
+    const lean = await handle("agent_browser_tab_list", {});
+    expect(text(lean)).not.toMatch(/4242/);
+    const res = await handle("agent_browser_tab_list", {});
+    expect(res.isError).toBeFalsy();
+    expect(text(res)).toContain("https://shop.example.test/");
+    expect(text(res)).not.toMatch(/evil\.example\.invalid|4242|private/);
+    expect(JSON.stringify(res.structuredContent)).not.toMatch(/evil\.example\.invalid|4242/);
+    expect(text(res)).toContain("outside this task's allowedDomains");
+  });
+
+  it("withholds the URL and title of a current page outside the allowlist", async () => {
+    for (const tool of ["agent_browser_get_url", "agent_browser_get_title"]) {
+      const { up, handle } = handler(["shop.example.test"], "https://evil.example.invalid/orders/4242?ref=private", { lean: false });
+      const res = await handle(tool, {});
+      expect(res.isError, tool).toBe(true);
+      expect(text(res), tool).toMatch(/penny-cua blocked https:\/\/evil\.example\.invalid:/);
+      expect(text(res), tool).not.toMatch(/4242|private/);
+      expect(up.state.url, tool).not.toContain("evil.example.invalid");
+    }
   });
 
   it("passes every call straight through when the task has no allowlist", async () => {
