@@ -1,7 +1,12 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { describe, expect, it } from "vitest";
 import { configSchema } from "../config/schema.js";
-import { allowedDomainsError, isUrlAllowed, NavigationGuard, parseAllowedDomains } from "./domains.js";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { paths as makePaths } from "../config/paths.js";
+import { allowedDomainsError, allowedDomainsFromEnv, allowedDomainsToEnv, isUrlAllowed, NavigationGuard, parseAllowedDomains } from "./domains.js";
+import { createBrowserFactory } from "./env.js";
 import { planLaunch } from "./launch.js";
 import { createCallHandler } from "./proxy.js";
 
@@ -14,9 +19,10 @@ const text = (result: CallToolResult): string => result.content.map((p) => (p.ty
 
 /** A fake agent-browser: tracks the page URL and which tools ran. Clicking `@offsite` follows a link to another site. */
 function fakeUpstream(start = "https://shop.example.test/") {
-  const state = { url: start, ran: [] as string[], redirects: new Map<string, string>(), urlBroken: false };
+  const state = { url: start, ran: [] as string[], args: [] as Array<Record<string, unknown>>, redirects: new Map<string, string>(), urlBroken: false, readFinalUrl: true };
   const call = async (name: string, args: Record<string, unknown>): Promise<CallToolResult> => {
     state.ran.push(name);
+    state.args.push(args);
     switch (name) {
       case "agent_browser_get_url":
         if (state.urlBroken) throw new Error("daemon unreachable");
@@ -36,7 +42,8 @@ function fakeUpstream(start = "https://shop.example.test/") {
       case "agent_browser_read": {
         const asked = typeof args["url"] === "string" ? args["url"] : state.url;
         const finalUrl = state.redirects.get(asked) ?? asked;
-        return { content: [{ type: "text", text: `text of ${finalUrl}` }], structuredContent: { response: { success: true, data: { url: asked, finalUrl, content: `text of ${finalUrl}` } } } };
+        const data = state.readFinalUrl ? { url: asked, finalUrl, content: `text of ${finalUrl}` } : { url: asked, content: `text of ${finalUrl}` };
+        return { content: [{ type: "text", text: `text of ${finalUrl}` }], structuredContent: { response: { success: true, data } } };
       }
       case "agent_browser_snapshot":
         return { content: [{ type: "text", text: `- heading "page at ${state.url}" [ref=e1]` }] };
@@ -47,9 +54,9 @@ function fakeUpstream(start = "https://shop.example.test/") {
   return { state, call };
 }
 
-function handler(allowedDomains: string | string[], start?: string) {
+function handler(allowedDomains: string[] | undefined, start?: string, extra: { redact?: (t: string) => Promise<string>; lean?: boolean } = {}) {
   const up = fakeUpstream(start);
-  const handle = createCallHandler({ redact: async (t) => t, allowedDomains, maxOutputChars: 0 }, up.call);
+  const handle = createCallHandler({ redact: extra.redact ?? (async (t) => t), ...(allowedDomains ? { allowedDomains } : {}), ...(extra.lean === undefined ? {} : { lean: extra.lean }), maxOutputChars: 0 }, up.call);
   return { up, handle };
 }
 
@@ -63,9 +70,38 @@ describe("allowedDomains with the default profile", () => {
   });
 });
 
+describe("allowedDomains from the daemon to the browser proxy", () => {
+  it("hands the proxy the validated hosts, so a comma inside a URL entry cannot add a host", async () => {
+    const entry = "https://shop.example.test/p,docs.example.test";
+    expect(allowedDomainsError([entry])).toBeUndefined();
+    const dir = mkdtempSync(join(tmpdir(), "penny-domains-env-"));
+    try {
+      const factory = createBrowserFactory(configSchema.parse({ browser: { headless: true }, desktop: { enabled: false } }), makePaths(dir));
+      const env = await factory({ taskId: "task_env", spec: { prompt: "x", desktop: false, allowedDomains: [entry] }, rpc: { endpoint: "http://127.0.0.1:9", token: "t" }, taskDir: dir, log: () => undefined });
+      const passed = env.mcpServers[0]?.env["PENNY_ALLOWED_DOMAINS"];
+      expect(allowedDomainsFromEnv(passed)).toEqual(["shop.example.test"]);
+      const up = fakeUpstream();
+      const handle = createCallHandler({ redact: async (t) => t, allowedDomains: allowedDomainsFromEnv(passed) ?? [] }, up.call);
+      expect((await handle("agent_browser_open", { url: "https://docs.example.test/" })).isError).toBe(true);
+      expect((await handle("agent_browser_open", { url: "https://shop.example.test/p" })).isError).toBeFalsy();
+      await env.detach?.();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("encodes no allowlist as unset, and fails closed on anything unreadable", () => {
+    expect(allowedDomainsToEnv(undefined)).toBe("");
+    expect(allowedDomainsToEnv([])).toBe("");
+    expect(allowedDomainsFromEnv("")).toBeUndefined();
+    expect(allowedDomainsFromEnv("shop.example.test,docs.example.test")).toEqual([]);
+    expect(allowedDomainsFromEnv('{"hosts":1}')).toEqual([]);
+  });
+});
+
 describe("allowed domain matching", () => {
   it("normalizes the list", () => {
-    expect(parseAllowedDomains(" Shop.Example.test, *.cdn.example.test ,https://pay.example.test/checkout,,shop.example.test,shop.example.test:8443")).toEqual(["shop.example.test", "cdn.example.test", "pay.example.test"]);
+    expect(parseAllowedDomains([" Shop.Example.test", " *.cdn.example.test ", "https://pay.example.test/checkout", "", "shop.example.test", "shop.example.test:8443"])).toEqual(["shop.example.test", "cdn.example.test", "pay.example.test"]);
     expect(parseAllowedDomains(undefined)).toEqual([]);
   });
 
@@ -92,7 +128,7 @@ describe("allowed domain matching", () => {
 
 describe("allowedDomains guard in the proxy's call handler", () => {
   it("refuses to open a disallowed URL without ever calling agent-browser", async () => {
-    const { up, handle } = handler("shop.example.test");
+    const { up, handle } = handler(["shop.example.test"]);
     for (const [name, args] of [
       ["agent_browser_open", { url: "https://evil.example.invalid/" }],
       ["agent_browser_tab_new", { url: "evil.example.invalid" }],
@@ -100,14 +136,14 @@ describe("allowedDomains guard in the proxy's call handler", () => {
     ] as const) {
       const res = await handle(name, { ...args });
       expect(res.isError, name).toBe(true);
-      expect(text(res)).toMatch(/penny-cua blocked .*evil\.example\.invalid.*may only visit shop\.example\.test/);
+      expect(text(res)).toMatch(/penny-cua blocked https:\/\/evil\.example\.invalid: this task may only visit shop\.example\.test/);
     }
     expect(up.state.ran).toEqual([]);
     expect(up.state.url).toBe("https://shop.example.test/");
   });
 
   it("checks a whole batch before its first step, so earlier steps never run when a later one opens a disallowed site", async () => {
-    const { up, handle } = handler("shop.example.test");
+    const { up, handle } = handler(["shop.example.test"]);
     const res = await handle("agent_browser_batch", { actions: [{ do: "fill", ref: "@e1", value: "x" }, { do: "click", ref: "@e2" }, { do: "open", value: "https://evil.example.invalid/" }] });
     expect(res.isError).toBe(true);
     expect(text(res)).toMatch(/^Nothing ran: penny-cua blocked https:\/\/evil\.example\.invalid/);
@@ -115,7 +151,7 @@ describe("allowedDomains guard in the proxy's call handler", () => {
   });
 
   it("stops a batch at a click that leaves the allowed sites", async () => {
-    const { up, handle } = handler("shop.example.test");
+    const { up, handle } = handler(["shop.example.test"]);
     const res = await handle("agent_browser_batch", { actions: [{ do: "click", ref: "@offsite" }, { do: "fill", ref: "@e1", value: "x" }] });
     expect(res.isError).toBe(true);
     expect(text(res)).toMatch(/Failed at step 1 of 2 .*blocked https:\/\/tracker\.example\.invalid/s);
@@ -131,35 +167,35 @@ describe("allowedDomains guard in the proxy's call handler", () => {
   });
 
   it("pulls the browser back off a disallowed page a click led to, and withholds that page's output", async () => {
-    const { up, handle } = handler("shop.example.test");
+    const { up, handle } = handler(["shop.example.test"]);
     const res = await handle("agent_browser_click", { selector: "@offsite" });
     expect(res.isError).toBe(true);
-    expect(text(res)).toMatch(/blocked https:\/\/tracker\.example\.invalid\/landing.*went back/);
+    expect(text(res)).toMatch(/blocked https:\/\/tracker\.example\.invalid:.*went back/);
     expect(up.state.ran).toContain("agent_browser_back");
     expect(up.state.url).toBe("https://shop.example.test/");
   });
 
   it("refuses to read the current tab while it shows a disallowed page", async () => {
-    const { up, handle } = handler("allowed.example.test", "https://evil.example.invalid/secret");
+    const { up, handle } = handler(["allowed.example.test"], "https://evil.example.invalid/secret");
     const res = await handle("agent_browser_read", {});
     expect(res.isError).toBe(true);
-    expect(text(res)).toMatch(/blocked https:\/\/evil\.example\.invalid\/secret.*current tab was not read/);
+    expect(text(res)).toMatch(/blocked https:\/\/evil\.example\.invalid:.*current tab was not read/);
     expect(text(res)).not.toContain("text of");
     expect(up.state.ran).not.toContain("agent_browser_read");
   });
 
   it("reads an allowed tab, and withholds a read that was redirected off the allowed sites", async () => {
-    const { up, handle } = handler("shop.example.test");
+    const { up, handle } = handler(["shop.example.test"]);
     expect(text(await handle("agent_browser_read", {}))).toBe("text of https://shop.example.test/");
     up.state.redirects.set("https://shop.example.test/go", "https://evil.example.invalid/landing");
     const res = await handle("agent_browser_read", { url: "https://shop.example.test/go" });
     expect(res.isError).toBe(true);
-    expect(text(res)).toMatch(/blocked https:\/\/evil\.example\.invalid\/landing.*withheld/);
+    expect(text(res)).toMatch(/blocked https:\/\/evil\.example\.invalid:.*withheld/);
     expect(text(res)).not.toContain("text of");
   });
 
   it("fails closed when the page address cannot be read", async () => {
-    const { up, handle } = handler("shop.example.test");
+    const { up, handle } = handler(["shop.example.test"]);
     up.state.urlBroken = true;
     const read = await handle("agent_browser_read", {});
     expect(read.isError).toBe(true);
@@ -170,7 +206,7 @@ describe("allowedDomains guard in the proxy's call handler", () => {
   });
 
   it("allows no site at all when the allowlist has no valid host, instead of allowing every site", async () => {
-    const { up, handle } = handler("not a host");
+    const { up, handle } = handler(["not a host"]);
     const res = await handle("agent_browser_open", { url: "https://shop.example.test/" });
     expect(res.isError).toBe(true);
     expect(text(res)).toMatch(/may only visit no site/);
@@ -184,8 +220,46 @@ describe("allowedDomains guard in the proxy's call handler", () => {
     expect(up.state.url).toBe("about:blank");
   });
 
+  it("withholds a read that reports no final URL, even when the requested URL is allowed", async () => {
+    const { up, handle } = handler(["shop.example.test"]);
+    up.state.readFinalUrl = false;
+    for (const args of [{ url: "https://shop.example.test/doc" }, {}]) {
+      const res = await handle("agent_browser_read", args);
+      expect(res.isError).toBe(true);
+      expect(text(res)).toMatch(/withheld/);
+      expect(text(res)).not.toContain("text of");
+    }
+  });
+
+  it("puts only the scheme and host of a refused URL in the refusal, and redacts it", async () => {
+    // Synthetic stand-in for a registered vault value; assembled at runtime.
+    const secret = ["fake", "vault", "value", "42"].join("-");
+    const redact = async (t: string) => t.replaceAll(secret, "[REDACTED]");
+    const { handle } = handler(["shop.example.test"], undefined, { redact });
+    for (const [name, args] of [
+      ["agent_browser_open", { url: `https://evil.example.invalid/reset/${secret}?k=${secret}#${secret}` }],
+      ["agent_browser_batch", { actions: [{ do: "open", value: `https://evil.example.invalid/p?k=${secret}` }] }],
+      ["agent_browser_open", { url: `https://${secret}.evil.example.invalid/` }],
+      ["agent_browser_open", { url: `javascript:alert("${secret}")` }],
+    ] as const) {
+      const res = await handle(name, { ...args });
+      expect(res.isError, name).toBe(true);
+      expect(text(res), name).not.toContain(secret);
+      expect(text(res), name).not.toMatch(/\/reset|\?k=/);
+    }
+  });
+
+  it("strips session, relaunch, extraArgs and headed under an allowlist, so the full tool set cannot drive another browser", async () => {
+    const { up, handle } = handler(["shop.example.test"], undefined, { lean: false });
+    await handle("agent_browser_open", { url: "https://shop.example.test/", session: "someone-else", relaunch: true, extraArgs: ["--session", "x"], headed: true });
+    await handle("agent_browser_get_text", { selector: "body", session: "someone-else" });
+    const sent = up.state.args.filter((_, i) => up.state.ran[i] === "agent_browser_open" || up.state.ran[i] === "agent_browser_get_text");
+    expect(sent).toEqual([{ url: "https://shop.example.test/" }, { selector: "body" }]);
+    expect(up.state.args.every((a) => !("session" in a))).toBe(true);
+  });
+
   it("passes every call straight through when the task has no allowlist", async () => {
-    const { up, handle } = handler("", "https://anything.example.invalid/");
+    const { up, handle } = handler(undefined, "https://anything.example.invalid/");
     expect(text(await handle("agent_browser_read", {}))).toBe("text of https://anything.example.invalid/");
     expect(up.state.ran).toEqual(["agent_browser_read"]);
   });

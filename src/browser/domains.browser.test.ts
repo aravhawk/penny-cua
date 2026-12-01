@@ -63,7 +63,7 @@ describe.skipIf(!hasBrowser)("allowedDomains in a real browser with the default 
     const factory = createBrowserFactory(configSchema.parse({ browser: { headless: true, args: process.env["CI"] ? ["--no-sandbox"] : [] }, vision: { enabled: false } }), makePaths(dir));
     const env = await factory({ taskId: "task_domains", spec: { prompt: "x", desktop: false, allowedDomains: ["127.0.0.1"] }, rpc: { endpoint: rpcUrl, token: "t" }, taskDir: dir, log: () => undefined });
     const server = env.mcpServers[0]!;
-    expect(server.env["PENNY_ALLOWED_DOMAINS"]).toBe("127.0.0.1");
+    expect(server.env["PENNY_ALLOWED_DOMAINS"]).toBe(JSON.stringify(["127.0.0.1"]));
     expect(server.env["AGENT_BROWSER_ALLOWED_DOMAINS"]).toBeUndefined();
     const client = new Client({ name: "test", version: "0" });
     await client.connect(new StdioClientTransport({ command: server.command, args: server.args, env: { ...server.env } }));
@@ -78,7 +78,7 @@ describe.skipIf(!hasBrowser)("allowedDomains in a real browser with the default 
       expect(textOf(read)).toContain("Leave");
       const readAway = await call("agent_browser_read", { url: `http://127.0.0.1:${port}/go-away` });
       expect(readAway.isError).toBe(true);
-      expect(textOf(readAway)).toMatch(/blocked http:\/\/localhost:\d+\/away.*withheld/);
+      expect(textOf(readAway)).toMatch(/blocked http:\/\/localhost:\d+:.*withheld/);
 
       const refused = await call("agent_browser_open", { url: `http://localhost:${port}/` });
       expect(refused.isError).toBe(true);
@@ -90,7 +90,8 @@ describe.skipIf(!hasBrowser)("allowedDomains in a real browser with the default 
       expect(leave, textOf(snap)).toBeTruthy();
       const clicked = await call("agent_browser_click", { selector: `@${leave}` });
       expect(clicked.isError).toBe(true);
-      expect(textOf(clicked)).toMatch(/blocked http:\/\/localhost:\d+\/away.*went back/);
+      expect(textOf(clicked)).toMatch(/blocked http:\/\/localhost:\d+:.*went back/);
+      expect(textOf(clicked)).not.toContain("/away");
       expect(await env.driver.url()).not.toContain("localhost");
     } finally {
       await client.close();

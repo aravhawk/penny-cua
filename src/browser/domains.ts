@@ -3,9 +3,8 @@ import { pageUrl, type UpstreamCall } from "./batch.js";
 
 const HOSTNAME = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
 
-function rawEntries(raw: string | readonly string[] | undefined): string[] {
-  const list = typeof raw === "string" ? raw.split(",") : (raw ?? []);
-  return list.map((item) => item.trim()).filter(Boolean);
+function rawEntries(raw: readonly string[] | undefined): string[] {
+  return (raw ?? []).map((item) => (typeof item === "string" ? item.trim() : "")).filter(Boolean);
 }
 
 /** One allowedDomains entry ("Example.com", "*.example.com", "https://example.com/x") as a bare lowercase host, or undefined when it names no host. */
@@ -23,7 +22,7 @@ function normalizeEntry(entry: string): string | undefined {
 }
 
 /** Normalize a task's allowedDomains to bare lowercase hosts. Entries that name no host are dropped; see {@link allowedDomainsError}. */
-export function parseAllowedDomains(raw: string | readonly string[] | undefined): string[] {
+export function parseAllowedDomains(raw: readonly string[] | undefined): string[] {
   const out: string[] = [];
   for (const entry of rawEntries(raw)) {
     const host = normalizeEntry(entry);
@@ -33,10 +32,31 @@ export function parseAllowedDomains(raw: string | readonly string[] | undefined)
 }
 
 /** Why an allowedDomains list is unusable (an entry that names no host), or undefined when every entry is a host. */
-export function allowedDomainsError(raw: string | readonly string[] | undefined): string | undefined {
+export function allowedDomainsError(raw: readonly string[] | undefined): string | undefined {
   const bad = rawEntries(raw).filter((entry) => !normalizeEntry(entry));
   if (Array.isArray(raw) && raw.some((entry) => typeof entry !== "string" || !entry.trim())) return "allowedDomains entries must be non-empty host names";
   return bad.length > 0 ? `allowedDomains entries must be host names such as example.com; not a host: ${bad.slice(0, 3).map((b) => JSON.stringify(b.slice(0, 80))).join(", ")}` : undefined;
+}
+
+/**
+ * The allowlist as it travels from the daemon to the browser proxy (env PENNY_ALLOWED_DOMAINS): the validated,
+ * normalized hosts as a JSON array, so nothing in a raw entry (a comma inside a URL, say) can add a host on the
+ * way. Unset when the task has no allowlist.
+ */
+export function allowedDomainsToEnv(raw: readonly string[] | undefined): string {
+  return raw?.length ? JSON.stringify(parseAllowedDomains(raw)) : "";
+}
+
+/** Read {@link allowedDomainsToEnv}'s value: undefined for no allowlist; anything unreadable allows no site. */
+export function allowedDomainsFromEnv(value: string | undefined): string[] | undefined {
+  if (!value?.trim()) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (Array.isArray(parsed) && parsed.every((h): h is string => typeof h === "string")) return parsed;
+  } catch {
+    // fall through: fail closed
+  }
+  return [];
 }
 
 /** Pages a browser shows on its own (blank tab, error pages); never a site the agent could work on. */
@@ -83,9 +103,25 @@ const blocked = (text: string): CallToolResult => ({ isError: true, content: [{ 
 
 /** The page `read` actually fetched, after redirects (agent-browser reports it as finalUrl). */
 function readFinalUrl(result: CallToolResult): string | undefined {
-  const data = (result.structuredContent as { response?: { data?: { finalUrl?: unknown; url?: unknown } } } | undefined)?.response?.data;
-  const url = data?.finalUrl ?? data?.url;
-  return typeof url === "string" ? url : undefined;
+  // Only finalUrl says where the text came from; `url` is just what was asked for, before any redirect.
+  const url = (result.structuredContent as { response?: { data?: { finalUrl?: unknown } } } | undefined)?.response?.data?.finalUrl;
+  return typeof url === "string" && url.trim() ? url : undefined;
+}
+
+/** Scheme and host of `url`, never its path, query or fragment (they can carry tokens), for refusal messages. */
+function describeTarget(url: string): string {
+  const trimmed = url.trim();
+  if (!trimmed) return "a page whose address could not be read";
+  for (const candidate of [HOST_PORT.test(trimmed) ? `https://${trimmed}` : trimmed, `https://${trimmed}`]) {
+    try {
+      const parsed = new URL(candidate);
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") return `${parsed.protocol}//${parsed.host}`;
+      return `a ${parsed.protocol} address`;
+    } catch {
+      continue;
+    }
+  }
+  return "an address outside the list";
 }
 
 /**
@@ -102,9 +138,10 @@ export class NavigationGuard {
   /** True when the task set an allowlist, even one with no usable host (which then allows no site at all). */
   readonly active: boolean;
 
-  constructor(policy: string | readonly string[] | undefined, private readonly call: UpstreamCall) {
+  /** `policy`: the task's allowlist, or undefined for none. A list (even an empty one) is enforced. */
+  constructor(policy: readonly string[] | undefined, private readonly call: UpstreamCall) {
     this.domains = parseAllowedDomains(policy);
-    this.active = rawEntries(policy).length > 0;
+    this.active = policy !== undefined;
   }
 
   allows(url: string): boolean {
@@ -114,8 +151,7 @@ export class NavigationGuard {
   }
 
   private refusal(url: string): string {
-    const shown = url.trim() ? url.slice(0, 200) : "a page whose address could not be read";
-    return `penny-cua blocked ${shown}: this task may only visit ${this.domains.join(", ") || "no site (its allowedDomains has no valid host)"}. Stay on those sites.`;
+    return `penny-cua blocked ${describeTarget(url)}: this task may only visit ${this.domains.join(", ") || "no site (its allowedDomains has no valid host)"}. Stay on those sites.`;
   }
 
   /** Refusal for a call that would load a disallowed URL, checked from its arguments alone (a batch is checked whole, before any step runs). */

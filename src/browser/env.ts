@@ -11,6 +11,7 @@ import { taskNeedsVision } from "../vision/triggers.js";
 import { resolveAgentBrowser } from "./binary.js";
 import { AgentBrowserDriver } from "./driver.js";
 import { resolveBrowserMode } from "./display.js";
+import { allowedDomainsToEnv } from "./domains.js";
 import { planLaunch, writeLaunchConfig } from "./launch.js";
 
 const PASS_ENV = ["PATH", "HOME", "USER", "LANG", "TMPDIR", "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XDG_SESSION_TYPE", "DBUS_SESSION_BUS_ADDRESS", "XAUTHORITY"];
@@ -55,7 +56,7 @@ export function createBrowserFactory(config: Config, paths: Paths): BrowserFacto
         PENNY_TASK_VISUAL: taskNeedsVision(ctx.spec.prompt) ? "1" : "",
         PENNY_TOOLS_ENDPOINT: ctx.rpc.endpoint,
         PENNY_TOOLS_TOKEN: ctx.rpc.token,
-        PENNY_ALLOWED_DOMAINS: ctx.spec.allowedDomains?.length ? ctx.spec.allowedDomains.join(",") : "",
+        PENNY_ALLOWED_DOMAINS: allowedDomainsToEnv(ctx.spec.allowedDomains),
       },
     };
     const desktopEnv = { ...process.env, ...mode.env };

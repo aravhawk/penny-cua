@@ -78,6 +78,25 @@ describe("turns that end without a tool call", () => {
     expect(task.usage.escalations).toBe(0);
   });
 
+  it("resets the idle count after a working turn even when a steering message is waiting", async () => {
+    const h = harness({ script: { turns: [[think], [think], [snapshot, { sleep: 1500 }], [think], [finish]] } });
+    const started = await h.engine.startTask({ prompt: "Open example.com and report the heading" });
+    const deadline = Date.now() + 30_000;
+    while (prompts(h).length < 3 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+    await h.engine.sendMessage(started.id, "Use the second heading instead");
+    const task = await h.engine.waitTask(started.id, { timeoutMs: 30_000 });
+    expect(task.status).toBe("succeeded");
+    const sent = prompts(h);
+    expect(sent[3]).toContain("Use the second heading instead");
+    // The turn that answered the steering message was idle: the first in a row, not the third.
+    expect(sent[4]).toMatch(/reasoning only and no tool call/);
+    expect(sent[4]).not.toMatch(/Final reminder/);
+    const events = [];
+    for await (const e of h.engine.events(task.id)) events.push(e);
+    const logs = events.flatMap((e) => (e.type === "log" && /reminder \d of 3 in a row/.test(e.text) ? [/reminder (\d)/.exec(e.text)?.[1]] : []));
+    expect(logs).toEqual(["1", "2", "1"]);
+  });
+
   it("does not treat a rejected finish_task as progress that resets the idle count", async () => {
     const badFinish = { call: "penny.finish_task", args: { outcome: "success", summary: "done" } };
     const h = harness({ script: { turns: [[think], [badFinish], [think], [think], [snapshot, finish]] } });

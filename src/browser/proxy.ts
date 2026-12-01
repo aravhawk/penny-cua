@@ -103,9 +103,12 @@ export interface ProxyOptions {
   lean?: boolean;
   /** Longest text result handed to the agent; 0 disables the cap. */
   maxOutputChars?: number;
-  /** The task's allowedDomains (comma-separated or a list); empty allows every site. */
-  allowedDomains?: string | readonly string[];
+  /** The task's allowlist (normalized hosts), or undefined for none. A list, even an empty one, is enforced. */
+  allowedDomains?: readonly string[];
 }
+
+/** Arguments that would point a call at another agent-browser session or browser, dropped under an allowlist. */
+const SESSION_ARGS = new Set(["session", "relaunch", "extraArgs", "headed"]);
 
 /** Tools that only read browser state and cannot move it to another page. */
 const PASSIVE = new Set(["agent_browser_get_url", "agent_browser_get_title", "agent_browser_tab_list"]);
@@ -152,9 +155,12 @@ export function createCallHandler(opts: HandlerOptions, rawCall: UpstreamCall): 
   const textOf = (result: CallToolResult): string => result.content.map((part) => (part.type === "text" ? part.text : "")).join("\n").trim();
   return async (name, given) => {
     let args: Record<string, unknown> = given ?? {};
+    // Under an allowlist the agent may only drive this task's own browser session: in the full tool set every
+    // tool takes `session`, which would aim a call (and the guard's own URL check) at another browser.
+    if (guard.active) args = Object.fromEntries(Object.entries(args).filter(([key]) => !SESSION_ARGS.has(key)));
     // Checked whole before anything runs: a batch whose later step opens a disallowed site must not run its earlier steps.
     const refused = guard.check(name, args);
-    if (refused) return refused;
+    if (refused) return redactResult(refused, opts.redact);
     if (name === BATCH_TOOL || name === FORM_TOOL) {
       let refusal: Hint | undefined;
       const outcome = await (name === BATCH_TOOL ? runBatch : runFillForm)(args, upstreamCall, memory, {

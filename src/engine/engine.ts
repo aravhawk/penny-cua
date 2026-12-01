@@ -124,6 +124,9 @@ class TaskEngine implements PennyEngine {
     await this.rpc.start();
     for (const task of this.store.loadAll()) {
       if (task.spec.callbackSecret) this.deps.redactor.add(task.spec.callbackSecret);
+      // task.json holds the redacted prompt; the agent gets the prompt as written (views stay redacted).
+      const prompt = isTerminal(task.status) ? undefined : this.store.readExecutionPrompt(task.id);
+      if (prompt !== undefined) task.spec = { ...task.spec, prompt };
       this.entries.set(task.id, { task });
     }
     this.recover();

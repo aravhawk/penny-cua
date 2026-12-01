@@ -181,8 +181,6 @@ export class TaskRun {
   private visionAsked = 0;
   private profile = "default";
   private browserSession = "";
-  /** A parked browser taken over for this run, until this run's own environment is up (then detached) or its launch failed (then closed). */
-  private handover: BrowserEnvironment | undefined;
   private keepAliveTimer: NodeJS.Timeout | undefined;
 
   constructor(
@@ -308,12 +306,17 @@ export class TaskRun {
     this.profile = sanitizeProfileName(task.spec.profile ?? "default");
     const sameProfile = source !== undefined && sanitizeProfileName(source.spec.profile ?? "default") === this.profile;
     this.browserSession = sameProfile && continued?.browserSession ? continued.browserSession : `pc-${this.taskId}`;
-    this.handover = await this.host.browsers?.take(this.profile, sourceId && sameProfile ? { session: this.browserSession, taskId: sourceId } : undefined);
-    if (this.handover) log("info", "browser: continuing in the browser the earlier task left open");
     this.env = await deps.browserFactory({ taskId: this.taskId, spec: task.spec, rpc: { endpoint: rpc.endpoint, token }, taskDir, session: this.browserSession, log });
-    const adopted = this.handover !== undefined;
-    await this.handover?.detach?.().catch((err: unknown) => this.logger.debug("parked browser detach failed", { error: errorMessage(err) }));
-    this.handover = undefined;
+    // The factory does not start Chromium (agent-browser starts it on the first command), so the profile is freed
+    // or the parked browser handed over only now, against the mode this run's browser really has: a headed run
+    // never inherits a headless browser (or the reverse), so ask_human and the captcha fallback describe it right.
+    // If the factory threw, a parked browser stays parked and tracked, and is closed when it expires.
+    const want = sourceId && sameProfile ? { session: this.browserSession, taskId: sourceId, ...(this.env.headless !== undefined ? { headless: this.env.headless } : {}) } : undefined;
+    const handover = await this.host.browsers?.take(this.profile, want);
+    if (handover) {
+      await handover.detach?.().catch((err: unknown) => this.logger.debug("parked browser detach failed", { error: errorMessage(err) }));
+      log("info", "browser: continuing in the browser the earlier task left open");
+    }
     if (this.ended || this.interrupted) return;
 
     const ctx = this.createContext(taskDir, this.env);
@@ -370,8 +373,12 @@ export class TaskRun {
     await conn.applyModel(this.baseModel, session.configOptions);
     if (this.ended || this.interrupted) return;
 
-    if (adopted) await this.leaveDisallowedPage(task.spec);
-    if (continued?.lastUrl && !task.spec.startUrl) await this.restorePage(continued.lastUrl, task.spec);
+    if (handover) await this.keepWithinAllowlist(task.spec);
+    if (continued?.lastUrl && !task.spec.startUrl && !this.ended) {
+      await this.restorePage(continued.lastUrl, task.spec);
+      // The saved page was allowed, but it may redirect elsewhere now; check where the browser really is.
+      await this.keepWithinAllowlist(task.spec);
+    }
     if (this.ended || this.interrupted) return;
 
     this.armDeadline();
@@ -396,6 +403,10 @@ export class TaskRun {
       const stop = await this.runTurn(conn, prompt, images);
       images = [];
       if (this.ended || this.finished || this.interrupted) return;
+      // idleTurns counts turns in a row with no tool call (finish_task does not count: it moves nothing). A turn
+      // that worked resets it before anything else, including a model switch or a queued steering message.
+      const worked = this.turnToolCalls > 0;
+      if (worked) idleTurns = 0;
       if (this.switchPlan) {
         ({ prompt, images } = await this.switchModel(conn, this.switchPlan));
         this.switchPlan = undefined;
@@ -416,10 +427,8 @@ export class TaskRun {
         prompt = `Message from the user (new instruction, takes priority): ${next}`;
         continue;
       }
-      // idleTurns counts turns in a row with no tool call (finish_task does not count: it moves nothing). A turn
-      // that worked and then stopped gets the first reminder without spending any of the idle budget.
-      const worked = this.turnToolCalls > 0;
-      idleTurns = worked ? 0 : idleTurns + 1;
+      // A turn that worked and then stopped gets the first reminder without spending any of the idle budget.
+      if (!worked) idleTurns += 1;
       const nudge = NUDGES[Math.max(idleTurns - 1, 0)];
       if (!nudge || idleTurns > NUDGES.length) {
         this.ended = {
@@ -464,14 +473,23 @@ export class TaskRun {
     }
   }
 
-  /** A browser taken over from an earlier task may sit on a page this task's allowedDomains forbid: blank it before the agent sees it. */
-  private async leaveDisallowedPage(spec: Task["spec"]): Promise<void> {
+  /**
+   * Before the agent starts, the browser (taken over from an earlier task, or sent to a saved page that may now
+   * redirect) must be on a page this task's allowedDomains allow: else it is sent to a blank page, and if that
+   * cannot be confirmed the task fails rather than start on a forbidden page (daemon-side tools such as
+   * screenshots use this browser directly, outside the proxy's guard).
+   */
+  private async keepWithinAllowlist(spec: Task["spec"]): Promise<void> {
     const driver = this.env?.driver;
     if (!driver || !spec.allowedDomains?.length) return;
-    const current = await driver.url().catch(() => "");
-    if (isUrlAllowed(current, parseAllowedDomains(spec.allowedDomains))) return;
+    const domains = parseAllowedDomains(spec.allowedDomains);
+    if (isUrlAllowed(await driver.url().catch(() => ""), domains)) return;
     await driver.open?.("about:blank").catch(() => undefined);
-    this.host.emit(this.taskId, { type: "log", level: "info", text: "browser: the earlier page is outside this task's allowedDomains; opened a blank page" });
+    if (isUrlAllowed(await driver.url().catch(() => ""), domains)) {
+      this.host.emit(this.taskId, { type: "log", level: "info", text: "browser: the page was outside this task's allowedDomains; opened a blank page" });
+      return;
+    }
+    this.ended = { status: "failed", error: "the browser is on a page outside this task's allowedDomains and could not be moved off it" };
   }
 
   /** Whether a stuck retry at a higher reasoning effort is available now. */
@@ -769,11 +787,6 @@ export class TaskRun {
     this.host.rpc.revoke(this.taskId);
     await this.vision?.close();
     await this.conn?.close().catch((err: unknown) => this.logger.debug("agent close failed", { error: errorMessage(err) }));
-    if (this.handover) {
-      // The launch failed after a parked browser was taken over: close it rather than leave it running untracked.
-      await this.handover.cleanup().catch((err: unknown) => this.logger.warn("browser cleanup failed", { error: errorMessage(err) }));
-      this.handover = undefined;
-    }
     const env = this.env;
     if (!env) return;
     const lastUrl = await this.readLastUrl(env);

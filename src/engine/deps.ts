@@ -44,6 +44,10 @@ interface BrowserFactoryContext {
   log: (level: "info" | "warn", text: string) => void;
 }
 
+/**
+ * Prepares a task's browser environment. It must not start the browser itself (agent-browser starts it on the
+ * first command): the runner frees the profile or takes over a parked browser only after the factory returns.
+ */
 export type BrowserFactory = (ctx: BrowserFactoryContext) => Promise<BrowserEnvironment>;
 
 export interface RelayCommand {

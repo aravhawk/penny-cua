@@ -116,6 +116,37 @@ describe("BrowserParking", () => {
     expect(b.cleanups).toBe(1);
   });
 
+  it("keeps the profile busy until an expired browser has really closed", async () => {
+    vi.useFakeTimers();
+    const parking = new BrowserParking(1_000, silentLogger);
+    let finishClose: () => void = () => undefined;
+    const a = { ...env(), cleanup: () => new Promise<void>((resolve) => (finishClose = resolve)) };
+    await parking.park("default", { taskId: "task_a", session: "pc-task_a", env: a });
+    await vi.advanceTimersByTimeAsync(1_001);
+    let taken = false;
+    const take = parking.take("default", { session: "pc-task_a", taskId: "task_a" }).then((got) => {
+      taken = true;
+      return got;
+    });
+    let closedAll = false;
+    const all = parking.closeAll().then(() => (closedAll = true));
+    await vi.advanceTimersByTimeAsync(50);
+    expect(taken).toBe(false);
+    expect(closedAll).toBe(false);
+    finishClose();
+    expect(await take).toBeUndefined();
+    await all;
+    expect(closedAll).toBe(true);
+  });
+
+  it("does not hand a parked browser to a continuation that asked for the other mode", async () => {
+    const parking = new BrowserParking(60_000, silentLogger);
+    const a = Object.assign(env(), { headless: true });
+    await parking.park("default", { taskId: "task_a", session: "pc-task_a", env: a });
+    expect(await parking.take("default", { session: "pc-task_a", taskId: "task_a", headless: false })).toBeUndefined();
+    expect(a.cleanups).toBe(1);
+  });
+
   it("closes a parked browser once browser.parkSec runs out, and at once when parking is off", async () => {
     vi.useFakeTimers();
     const parking = new BrowserParking(1_000, silentLogger);
@@ -217,7 +248,9 @@ describe("browser while a question is parked", () => {
  * A browser factory that models agent-browser sessions: a session's page lives on while its browser is open (a
  * continuation that attaches to the session sees it), and closing the browser drops it.
  */
-function sessionFactory(opts: { onLaunch?: (launch: Launch & { launchedAt: number }, pages: Map<string, string>) => void; failOn?: number } = {}) {
+function sessionFactory(
+  opts: { onLaunch?: (launch: Launch & { launchedAt: number }, pages: Map<string, string>) => void; failOn?: number; redirects?: Map<string, string>; stuckOnBlank?: boolean } = {},
+) {
   const pages = new Map<string, string>();
   const launches: Array<Launch & { launchedAt: number }> = [];
   const factory: BrowserFactory = async (ctx) => {
@@ -233,7 +266,8 @@ function sessionFactory(opts: { onLaunch?: (launch: Launch & { launchedAt: numbe
       }
       override async open(url: string): Promise<void> {
         this.calls.push({ method: "open", args: [url] });
-        pages.set(session, url);
+        if (url === "about:blank" && opts.stuckOnBlank) return;
+        pages.set(session, opts.redirects?.get(url) ?? url);
       }
     })();
     const launch = { taskId: ctx.taskId, session: ctx.session, driver, cleanups: 0, detaches: 0, launchedAt: Date.now() };
@@ -242,6 +276,7 @@ function sessionFactory(opts: { onLaunch?: (launch: Launch & { launchedAt: numbe
     return {
       driver,
       mcpServers: [fakeBrowserMcpSpec()],
+      headless: ctx.spec.headless ?? true,
       cleanup: async () => {
         launch.cleanups += 1;
         pages.delete(session);
@@ -303,14 +338,61 @@ describe("browser ownership across continuations and profiles", () => {
     expect(at(e.id)).toBeGreaterThanOrEqual((finished.get(c.id) ?? 0) - 5);
   });
 
-  it("closes a taken-over browser instead of leaking it when the continuation's launch fails", async () => {
+  it("keeps a parked browser tracked, never handed over or leaked, when the continuation's launch fails", async () => {
     const { factory, launches } = sessionFactory({ failOn: 1, onLaunch: (launch, pages) => void pages.set(launch.session ?? "", shopUrl) });
     const h = harness({ script: { turns: [[finish("done")]] }, deps: { browserFactory: factory } });
     const a = await h.run();
     const b = await h.run({ resumeFrom: a.id });
     expect(b.status).toBe("failed");
     expect(b.error).toContain("browser launch failed");
+    expect(launches[0]).toMatchObject({ cleanups: 0, detaches: 0 });
+    // Still parked, so it is closed on shutdown (or when browser.parkSec runs out).
+    await h.stop();
     expect(launches[0]).toMatchObject({ cleanups: 1, detaches: 0 });
+  });
+
+  for (const [first, second] of [
+    [true, false],
+    [false, true],
+  ] as const) {
+    it(`does not hand a ${first ? "headless" : "headed"} browser to a ${second ? "headless" : "headed"} continuation, so the task reports the mode it really has`, async () => {
+      const { factory, launches } = sessionFactory({ onLaunch: (launch, pages) => void (launches.length === 1 && pages.set(launch.session ?? "", shopUrl)) });
+      const h = harness({ config: { browser: { parkSec: 600 } }, script: { turns: [[finish("done")]] }, deps: { browserFactory: factory } });
+      const a = await h.run({ headless: first });
+      const b = await h.run({ resumeFrom: a.id, headless: second });
+      expect(b.status).toBe("succeeded");
+      // The parked browser is closed, not detached; the continuation opens a browser in its own mode and reopens A's page.
+      expect(launches[0]).toMatchObject({ cleanups: 1, detaches: 0 });
+      expect(launches[1]?.driver.calls).toContainEqual({ method: "open", args: [shopUrl] });
+      const same = await h.run({ resumeFrom: b.id, headless: second });
+      expect(same.status).toBe("succeeded");
+      expect(launches[1]).toMatchObject({ cleanups: 0, detaches: 1 });
+    });
+  }
+
+  it("does not leave the browser on a forbidden page a restored URL now redirects to", async () => {
+    const evil = "https://evil.example.invalid/landing";
+    const { factory, launches } = sessionFactory({ redirects: new Map([[shopUrl, evil]]), onLaunch: (launch, p) => void (launches.length === 1 && p.set(launch.session ?? "", shopUrl)) });
+    const h = harness({ config: { browser: { parkSec: 0 } }, script: { turns: [[finish("done")]] }, deps: { browserFactory: factory } });
+    const a = await h.run();
+    const b = await h.run({ resumeFrom: a.id, allowedDomains: ["shop.example.test"] });
+    expect(b.status).toBe("succeeded");
+    expect(launches[1]?.driver.calls.filter((c) => c.method === "open").map((c) => c.args[0])).toEqual([shopUrl, "about:blank"]);
+    const events = [];
+    for await (const e of h.engine.events(b.id)) events.push(e);
+    expect(events.some((e) => e.type === "log" && e.text.includes("outside this task's allowedDomains; opened a blank page"))).toBe(true);
+  });
+
+  it("fails the task, before the agent starts, when it cannot move the browser off a forbidden page", async () => {
+    const evil = "https://evil.example.invalid/landing";
+    const { factory, launches } = sessionFactory({ stuckOnBlank: true, redirects: new Map([[shopUrl, evil]]), onLaunch: (launch, p) => void (launches.length === 1 && p.set(launch.session ?? "", shopUrl)) });
+    const h = harness({ config: { browser: { parkSec: 0 } }, script: { turns: [[finish("done")]] }, deps: { browserFactory: factory } });
+    const a = await h.run();
+    const promptsBefore = h.mockLog().filter((e) => e.type === "prompt").length;
+    const b = await h.run({ resumeFrom: a.id, allowedDomains: ["shop.example.test"] });
+    expect(b.status).toBe("failed");
+    expect(b.error).toMatch(/outside this task's allowedDomains and could not be moved off it/);
+    expect(h.mockLog().filter((e) => e.type === "prompt").length).toBe(promptsBefore);
   });
 
   it("takes over a browser whose page this task's allowedDomains forbid, and blanks it first", async () => {
@@ -341,6 +423,16 @@ describe("the page kept for a continuation", () => {
       `https://shop.example.test/auth/callback?code=${fakeToken}&state=x`,
       `https://user:${fakeToken}@shop.example.test/`,
       `https://shop.example.test/magic/${"a1".repeat(20)}`,
+      // Sign-in and reset routes are credentials whatever their token looks like, a UUID included.
+      "https://shop.example.test/magic-link/123e4567-e89b-12d3-a456-426614174000",
+      "https://shop.example.test/verify/123e4567-e89b-12d3-a456-426614174000",
+      "https://shop.example.test/reset-password/short",
+      "https://shop.example.test/account?invite=123e4567-e89b-12d3-a456-426614174000",
+      // A registered value percent-encoded in a query or fragment, and an email address.
+      "https://shop.example.test/p?x=hunter%2Dplaceholder",
+      "https://shop.example.test/p#x=hunter%2Dplaceholder",
+      `https://shop.example.test/p?email=${encodeURIComponent(["someone", "example.test"].join("@"))}`,
+      `https://shop.example.test/p?to=${encodeURIComponent(["someone", "example.test"].join("@"))}`,
       "https://shop.example.test/p?x=hunter-placeholder",
       "https://shop.example.test/hunter%2Dplaceholder",
       "file:///tmp/x",

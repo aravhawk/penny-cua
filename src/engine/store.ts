@@ -1,6 +1,6 @@
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join, posix, resolve, sep } from "node:path";
-import { EMPTY_USAGE, type ArtifactRef, type Redactor, type Task, type TaskEvent, type TaskEventBody } from "../types.js";
+import { EMPTY_USAGE, isTerminal, type ArtifactRef, type Redactor, type Task, type TaskEvent, type TaskEventBody } from "../types.js";
 import { newId } from "../util/ids.js";
 import { nowIso } from "../util/time.js";
 import { readJsonFile, writeFileAtomic, writeJsonFile } from "../util/fs.js";
@@ -38,6 +38,7 @@ export interface NewArtifact {
   data: Buffer | string;
 }
 
+const EXECUTION_FILE = "execution.json";
 const TEXT_MIME = /^(text\/|application\/(json|xml|x-ndjson|yaml))/;
 
 export function safeFileName(name: string): string {
@@ -92,12 +93,27 @@ export class TaskStore {
     return existsSync(file) ? readTask(file) : undefined;
   }
 
-  /** Writes task.json redacted, except the callback secret, which later webhook deliveries sign with. */
+  /**
+   * Writes task.json redacted, except the callback secret, which later webhook deliveries sign with. While the
+   * task can still run, a prompt that redaction changed is also kept as written in `execution.json` (0600, like
+   * task.json, in the 0700 task directory), so the agent still gets it after a daemon restart; task.json, the
+   * API and the CLI only ever see the redacted copy. The file is removed once the task ends.
+   */
   save(task: Task): void {
-    mkdirSync(this.taskDir(task.id), { recursive: true, mode: 0o700 });
+    const dir = this.taskDir(task.id);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
     const { callbackSecret, ...spec } = task.spec;
     const stored = this.redactor.redactValue({ ...task, spec });
-    writeJsonFile(join(this.taskDir(task.id), "task.json"), callbackSecret ? { ...stored, spec: { ...stored.spec, callbackSecret } } : stored);
+    writeJsonFile(join(dir, "task.json"), callbackSecret ? { ...stored, spec: { ...stored.spec, callbackSecret } } : stored);
+    const execution = join(dir, EXECUTION_FILE);
+    if (!isTerminal(task.status) && stored.spec.prompt !== task.spec.prompt) writeJsonFile(execution, { prompt: task.spec.prompt });
+    else rmSync(execution, { force: true });
+  }
+
+  /** The prompt as written for a task that can still run, when redaction changed it in task.json (engine use only). */
+  readExecutionPrompt(id: string): string | undefined {
+    const prompt = readJsonFile<{ prompt?: unknown }>(join(this.taskDir(id), EXECUTION_FILE), {}).prompt;
+    return typeof prompt === "string" ? prompt : undefined;
   }
 
   readRuntime(id: string): TaskRuntimeState {
