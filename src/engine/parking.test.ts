@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -485,6 +486,48 @@ describe("the page kept for a continuation", () => {
     for (const url of [shopUrl, "https://shop.example.test/orders/123e4567-e89b-12d3-a456-426614174000", "https://shop.example.test/search?q=shoes&page=2#reviews", "https://shop.example.test/app#/cart/items", "https://shop.example.test/blog/authors", "https://shop.example.test/docs#section-2", "https://shop.example.test/docs#Getting_Started"]) expect(resumableUrl(url, redact), url).toBe(url);
   });
 
+  it("keeps readable anchors, hash routes and ordinary query parameters", () => {
+    const redact = (t: string) => t;
+    for (const url of [
+      "https://shop.example.test/docs#reviews",
+      "https://shop.example.test/docs#FAQ",
+      "https://shop.example.test/docs#camelCaseHeading",
+      "https://shop.example.test/docs#Getting_Started_With_The_Shop",
+      "https://shop.example.test/app#!/cart/items",
+      "https://shop.example.test/p?utm_source=newsletter&utm_campaign=spring_sale",
+      "https://shop.example.test/search?q=running+shoes&sort=price_low_to_high",
+      "https://shop.example.test/search?q=best+running+shoes+for+trail+days",
+    ]) expect(resumableUrl(url, redact), url).toBe(url);
+  });
+
+  {
+    // Synthetic keys, derived at runtime from fixed public inputs.
+    const sha = createHash("sha256").update("test").digest("base64");
+    const md5 = createHash("md5").update("test").digest("base64");
+    const slashPlus = "Ab3/xY9+Qw7LmN2pQr4sTu6vWx8yZa0bCd1eFg2hIj4=";
+    const id = "a1B2c3D4e5F6g7H8i9J0";
+    const short = "Zk9-xQ2_mP7vL1aB3cD5eF";
+    for (const [label, url] of [
+      ["a padded Base64 key (=)", `https://shop.example.test/share#${sha}`],
+      ["a padded Base64 key (==)", `https://shop.example.test/share#${md5}`],
+      ["a padded Base64 key with / and +", `https://shop.example.test/share#${slashPlus}`],
+      ["a padded Base64 key followed by &view=1", `https://shop.example.test/share#${slashPlus}&view=1`],
+      ["a padded Base64 key as ?<key>", `https://shop.example.test/share?${slashPlus}`],
+      ["a percent-encoded padded Base64 key as ?<key>", `https://shop.example.test/share?${encodeURIComponent(sha)}`],
+      ["an Excalidraw-style #json=<id>,<key>", `https://shop.example.test/#json=${id},${short}`],
+      ["an Excalidraw-style #room=<id>,<key>", `https://shop.example.test/#room=${id},${short}`],
+      ["a 22-character key followed by &view=1", `https://shop.example.test/share#${short}&view=1`],
+      ["a 22-character key as ?<key>", `https://shop.example.test/share?${short}`],
+      ["a 43-character letters-only key", "https://shop.example.test/share#AbCdEfGhIjKlMnOpQrStUvWxYzAbCdEfGhIjKlMnOpQ"],
+      ["a 22-character letters-only key", "https://shop.example.test/share#AbCdEfGhIjKlMnOpQrStUv"],
+    ] as const) {
+      it(`drops a share link with ${label}`, () => {
+        expect(sha.endsWith("=") && md5.endsWith("==")).toBe(true);
+        expect(resumableUrl(url, (t) => t)).toBeUndefined();
+      });
+    }
+  }
+
   it("drops addresses that carry credentials or a registered secret", () => {
     const redact = (t: string) => t.replaceAll("hunter-placeholder", "[REDACTED]");
     for (const url of [
@@ -561,6 +604,22 @@ describe("the page kept for a continuation", () => {
     expect(b.status).toBe("succeeded");
     expect(launches[1]?.driver.calls.some((c) => c.method === "open")).toBe(false);
     for (const id of [a.id, b.id]) expect(readFileSync(join(h.home, "tasks", id, "events.jsonl"), "utf8")).not.toContain(key);
+  });
+
+  it("does not save, reopen or log a share link whose fragment is a padded Base64 key", async () => {
+    const key = createHash("sha256").update("test").digest("base64");
+    const share = `https://shop.example.test/share#${key}`;
+    const { factory, launches } = recordingFactory(() => (launches.length === 0 ? share : "about:blank"));
+    const h = harness({ config: { browser: { parkSec: 0 } }, script: { turns: [[finish("done")]] }, deps: { browserFactory: factory } });
+    const a = await h.run();
+    const runtime = readFileSync(join(h.home, "tasks", a.id, "session.json"), "utf8");
+    expect(runtime).not.toContain(key);
+    expect(runtime).not.toContain(key.slice(0, 20));
+    expect(JSON.parse(runtime)).not.toHaveProperty("lastUrl");
+    const b = await h.run({ resumeFrom: a.id });
+    expect(b.status).toBe("succeeded");
+    expect(launches[1]?.driver.calls.some((c) => c.method === "open")).toBe(false);
+    for (const id of [a.id, b.id]) expect(readFileSync(join(h.home, "tasks", id, "events.jsonl"), "utf8")).not.toContain(key.slice(0, 20));
   });
 
   it("is not saved when it contains a vault value", async () => {

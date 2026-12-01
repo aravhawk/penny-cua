@@ -175,6 +175,42 @@ function tokenLike(segment: string): boolean {
   return segment.length >= 32 && /^[\w\-.~%:]+$/.test(segment) && /\d/.test(segment) && /[a-z]/i.test(segment) && !UUID.test(segment);
 }
 
+/**
+ * A word of a readable anchor (`reviews`, `Getting`, `FAQ`, `camelCaseHeading`): at most 24 letters, in one case or
+ * in camel case whose words average three letters or more. Random letters (`AbCdEfGhIj...`) are not words.
+ */
+function wordLike(word: string): boolean {
+  if (word.length > 24) return false;
+  if (/^[a-z]+$/.test(word) || /^[A-Z]+$/.test(word)) return true;
+  const uppers = word.replace(/[^A-Z]/g, "").length;
+  return /^[A-Z]?[a-z]+(?:[A-Z][a-z]+)*$/.test(word) && word.length / Math.max(uppers, 1) >= 3;
+}
+
+/** A fragment that is a plain page anchor: readable words joined by - or _, at most a short trailing number. */
+function plainAnchor(anchor: string): boolean {
+  const match = /^([A-Za-z]+(?:[-_][A-Za-z]+)*)(?:[-_]?\d{1,4})?$/.exec(anchor);
+  return match !== null && anchor.length <= 48 && (match[1] ?? "").split(/[-_]/).every(wordLike);
+}
+
+/**
+ * A bare value that looks like a key, token or ID rather than a word, for fragments and query names and values:
+ * a token-like value or UUID; a Base64 or Base64url string of 16+ characters (with `+` or a space it decoded to,
+ * `/`, `-`, `_` and up to two `=` of padding) that mixes letters and digits, uses `+`, `/` or padding, or is not
+ * made of readable words (random letters); or a comma-joined list with such a part (`#json=<id>,<key>`).
+ */
+function keyLike(raw: string): boolean {
+  const value = raw.trim();
+  if (!value) return false;
+  if (tokenLike(value) || UUID.test(value)) return true;
+  if (value.includes(",")) return value.split(",").some((part) => keyLike(part));
+  const body = value.replace(/={1,2}$/, "");
+  if (body.length < 16 || !/^[A-Za-z0-9+/ _-]+$/.test(body)) return false;
+  if (/\d/.test(body) && /[A-Za-z]/.test(body)) return true;
+  if (/[+/]/.test(body) || body.length !== value.length) return true;
+  // A space (a decoded +) between readable words is a search phrase; between random letters it is a key.
+  return !body.split(/[-_ ]+/).filter(Boolean).every(wordLike);
+}
+
 function decode(text: string): string | undefined {
   try {
     return decodeURIComponent(text.replace(/\+/g, " "));
@@ -209,18 +245,16 @@ export function resumableUrl(url: string, redact: (text: string) => string): str
   const routed = /^!?\//.test(fragment);
   const [fragmentPath = "", fragmentQuery = ""] = routed ? fragment.replace(/^!/, "").split(/\?(.*)/s) : ["", fragment];
   // A bare fragment that is not a route is either a page anchor (`#reviews`, `#section-2`) or a value of its own,
-  // such as a share link's decryption key: keep only a short, plain anchor.
-  if (!routed && fragment && !fragment.includes("=")) {
+  // such as a share link's decryption key, Base64 padding (`=`, `==`) included: keep only a plain anchor.
+  if (!routed && fragment && (!fragment.includes("=") || /^[^=&]+={1,2}$/.test(fragment))) {
     const anchor = decode(fragment);
-    // Words joined by - or _, with at most a short trailing number (`reviews`, `section-2`, `Getting_Started`).
-    const plain = anchor !== undefined && anchor.length <= 48 && /^[A-Za-z]+(?:[-_][A-Za-z]+)*(?:[-_]?\d{1,4})?$/.test(anchor);
-    if (!plain || credentialSegment(anchor) || redact(anchor) !== anchor) return undefined;
+    if (anchor === undefined || !plainAnchor(anchor) || credentialSegment(anchor) || redact(anchor) !== anchor) return undefined;
   }
   for (const params of [parsed.searchParams, new URLSearchParams(fragmentQuery)]) {
     for (const [name, value] of params) {
       // A parameter with no value can be a bare value itself (`?<key>`, `#<key>&x=1`): judge its name as a value too.
-      if (tokenLike(name) || UUID.test(name) || name.includes("@")) return undefined;
-      if (CREDENTIAL_PARAM.test(name) || tokenLike(value) || UUID.test(value) || value.includes("@") || redact(value) !== value || redact(name) !== name) return undefined;
+      if (keyLike(name) || name.includes("@")) return undefined;
+      if (CREDENTIAL_PARAM.test(name) || keyLike(value) || value.includes("@") || redact(value) !== value || redact(name) !== name) return undefined;
     }
   }
   for (const raw of [...parsed.pathname.split("/"), ...fragmentPath.split("/")]) {

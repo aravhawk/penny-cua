@@ -282,16 +282,19 @@ export class ScreenshotWithheldError extends PennyError {
  * `driver` with its screenshots held to the task's allowedDomains. Daemon-side captures (question screenshots,
  * take_screenshot_artifact, escalation and vision looks) use the driver directly, outside the proxy's guard, and a
  * page can move off the list between the agent's last proxied call and the capture (a redirect while a question
- * waits). The page's address is read before and after the capture; unless both are on the list, the image is
+ * waits). The page's address is read before and after the capture; unless both are http(s) pages on the list (a
+ * neutral page such as about:blank cannot show where its content came from), the image is
  * discarded and ScreenshotWithheldError thrown, so it is neither saved nor sent to a model. Every other call is
  * passed through unchanged. Without an allowlist the driver is returned as is.
  */
 export function guardScreenshots(driver: BrowserDriver, allowedDomains: readonly string[] | undefined): BrowserDriver {
   if (!allowedDomains?.length) return driver;
   const domains = parseAllowedDomains(allowedDomains);
+  // Stricter than navigation: an about:blank or about:srcdoc page (or data:, chrome-error:) can show content from
+  // an off-list origin that its address does not reveal, so a capture needs an http(s) page on the list.
   const check = async (): Promise<void> => {
-    const url = await driver.url().catch(() => "");
-    if (!isUrlAllowed(url, domains)) throw new ScreenshotWithheldError(url);
+    const url = (await driver.url().catch(() => "")).trim();
+    if (!/^https?:\/\//i.test(url) || !isUrlAllowed(url, domains)) throw new ScreenshotWithheldError(url);
   };
   const guarded: BrowserDriver = {
     fill: (selector, text) => driver.fill(selector, text),

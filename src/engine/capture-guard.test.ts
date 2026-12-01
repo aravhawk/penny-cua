@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { createHarness, FakeDriver, type Harness } from "../../tests/helpers/engine-harness.js";
 import { fakeBrowserMcpSpec } from "../../tests/helpers/fake-browser-mcp.js";
+import { guardScreenshots, ScreenshotWithheldError } from "../browser/domains.js";
 import type { BrowserFactory } from "./deps.js";
 
 /**
@@ -51,7 +52,54 @@ function factory(): { browserFactory: BrowserFactory; driver: RedirectingDriver 
 const redirect = { call: "penny.fill_secret", args: { secret_id: "s", selector: "@redirect" } };
 const finish = { call: "penny.finish_task", args: { outcome: "success", summary: "done" } };
 
+describe("guardScreenshots", () => {
+  for (const page of ["about:blank", "about:srcdoc", "about:blank#x", "data:text/html,<p>x</p>", "chrome-error://chromewebdata/", ""]) {
+    it(`withholds a capture of ${JSON.stringify(page)}, whose content may come from an origin its address does not show`, async () => {
+      const driver = new RedirectingDriver();
+      driver.page = page;
+      const guarded = guardScreenshots(driver, ["shop.example.test"]);
+      await expect(guarded.screenshot()).rejects.toBeInstanceOf(ScreenshotWithheldError);
+      expect(driver.shots).toBe(0);
+    });
+  }
+
+  it("withholds a capture whose page became a neutral page during the screenshot", async () => {
+    const driver = new (class extends RedirectingDriver {
+      override async screenshot(): Promise<Buffer> {
+        const png = await super.screenshot();
+        this.page = "about:blank";
+        return png;
+      }
+    })();
+    await expect(guardScreenshots(driver, ["shop.example.test"]).screenshot()).rejects.toBeInstanceOf(ScreenshotWithheldError);
+  });
+
+  it("returns a capture of an http(s) page on the list, and leaves a task without an allowlist alone", async () => {
+    const driver = new RedirectingDriver();
+    expect((await guardScreenshots(driver, ["shop.example.test"]).screenshot()).toString()).toBe(`png of ${ALLOWED}`);
+    driver.page = "about:blank";
+    expect(guardScreenshots(driver, undefined)).toBe(driver);
+  });
+});
+
 describe("daemon-side screenshots under allowedDomains", () => {
+  it("withholds a question screenshot of a populated about:blank page", async () => {
+    const { browserFactory, driver } = factory();
+    driver.page = "about:blank";
+    const h = harness({
+      script: { turns: [[{ call: "penny.ask_human", args: { kind: "approval", prompt: "Approve the order on your phone", include_screenshot: true } }, finish]] },
+      deps: { browserFactory },
+    });
+    const started = await h.engine.startTask({ prompt: "Check out", allowedDomains: ["shop.example.test"] });
+    const waiting = await h.engine.waitTask(started.id, { until: "done_or_question", timeoutMs: 30_000 });
+    expect(waiting.status).toBe("waiting_input");
+    expect(waiting.pendingQuestion?.screenshotArtifactId).toBeUndefined();
+    await h.engine.answerQuestion(started.id, waiting.pendingQuestion?.id ?? "", { value: "done" });
+    expect((await h.engine.waitTask(started.id, { timeoutMs: 30_000 })).status).toBe("succeeded");
+    expect((await h.engine.listArtifacts(started.id)).filter((a) => a.kind === "screenshot")).toEqual([]);
+    expect(driver.shots).toBe(0);
+  });
+
   it("withholds question and task screenshots of a page that redirected off the list", async () => {
     const { browserFactory, driver } = factory();
     const h = harness({
