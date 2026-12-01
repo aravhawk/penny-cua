@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { Config } from "../config/schema.js";
 import type { Paths } from "../config/paths.js";
-import type { Engine, Vault } from "../types.js";
+import type { Engine, Redactor, Vault } from "../types.js";
 import { errorMessage } from "../util/errors.js";
 import { newId } from "../util/ids.js";
 import type { Logger } from "../util/logger.js";
@@ -22,6 +22,8 @@ export interface StartServerOptions {
   paths: Paths;
   engine: Engine;
   vault?: Vault;
+  /** The daemon's shared redactor; vault values sent to the MCP vault tools are registered with it. */
+  redactor?: Redactor;
   logger: Logger;
   /** Shared token registry; created from `paths.tokensFile` when omitted. */
   tokens?: TokenStore;
@@ -217,6 +219,7 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
     const mcp = createMcpServer({
       engine,
       vault,
+      ...(opts.redactor ? { redactor: opts.redactor } : {}),
       audit,
       logger,
       principal: { id: token.id, name: token.name, scopes: token.scopes },

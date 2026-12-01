@@ -65,8 +65,8 @@ penny-cua token audit --tail 50
 | Scope | Allows |
 | --- | --- |
 | `tasks` | All task tools |
-| `vault:read` | `vault_list` (previews only) |
-| `vault:write` | `vault_add`, `vault_remove` |
+| `vault:read` | `vault_list`, `vault_show` (previews only) |
+| `vault:write` | `vault_add`, `vault_update`, `vault_remove` |
 | `admin` | Everything, including other clients' tasks |
 
 ## Cloudflare Tunnel

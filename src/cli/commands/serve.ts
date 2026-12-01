@@ -50,7 +50,7 @@ export function register(program: Command, load: (overrides?: ConfigInput) => Lo
       app.startScheduler();
 
       if (o.stdio) {
-        const stdio = await createStdioServer({ engine: app.engine, vault: app.vault, logger: app.logger });
+        const stdio = await createStdioServer({ engine: app.engine, vault: app.vault, redactor: app.redactor, logger: app.logger });
         const stop = async () => {
           await stdio.close().catch(() => undefined);
           await app.close();
@@ -79,7 +79,7 @@ export function register(program: Command, load: (overrides?: ConfigInput) => Lo
       const { host, port } = config.server;
       let handle: Awaited<ReturnType<typeof serveHttp>>;
       try {
-        handle = await serveHttp({ config, paths, engine: app.engine, vault: app.vault, logger: app.logger, tokens }, { onShutdown: async () => { stopUpdates(); clearHttpState(paths.runDir); await app.close(); } });
+        handle = await serveHttp({ config, paths, engine: app.engine, vault: app.vault, redactor: app.redactor, logger: app.logger, tokens }, { onShutdown: async () => { stopUpdates(); clearHttpState(paths.runDir); await app.close(); } });
       } catch (err) {
         const code = (err as NodeJS.ErrnoException).code;
         if (code !== "EADDRINUSE" && code !== "EACCES") throw err;

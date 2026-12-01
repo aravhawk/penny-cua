@@ -222,6 +222,16 @@ describe("records", () => {
     expect(await reasonOf(v.getField(p.id, "password"))).toBe("not_found");
   });
 
+  it("does not rewrite the file (or rotate vault.json.bak) when removing a missing id", async () => {
+    await v.add(LOGIN);
+    await v.add({ kind: "note", label: "n", fields: { text: "note-text" } });
+    const current = readFileSync(file, "utf8");
+    const backup = readFileSync(`${file}.bak`, "utf8");
+    expect(await v.remove("sec_missing")).toBe(false);
+    expect(readFileSync(file, "utf8")).toBe(current);
+    expect(readFileSync(`${file}.bak`, "utf8")).toBe(backup);
+  });
+
   it("refuses unknown fields on getField", async () => {
     const p = await v.add(LOGIN);
     expect(await reasonOf(v.getField(p.id, "cvc"))).toBe("not_found");

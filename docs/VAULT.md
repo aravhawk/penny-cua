@@ -52,7 +52,7 @@ The secret never appears in argv on any platform. A vault copied to another mach
 
 ## Threat model
 
-Protects against: someone who copies `vault.json` (laptop theft, backups, cloud sync), tampering with the file, the AI agent (or a prompt injection in a web page) asking for secrets, secrets leaking through transcripts, logs, artifacts, webhooks or MCP responses (every plaintext is registered with the redactor, and tool output is redacted again before it is returned).
+Protects against: someone who copies `vault.json` (laptop theft, backups, cloud sync), tampering with the file, the AI agent (or a prompt injection in a web page) asking for secrets, secrets leaking through transcripts, logs, artifacts, webhooks or MCP responses (every plaintext is registered with the redactor, agent tool output is redacted again before it is returned, and the MCP vault tools return previews only).
 
 Does **not** protect against: malware or another process running as you, root on the machine, a memory dump of a running daemon, a weak passphrase (Argon2id slows guessing but cannot save "password1"), a keyfile vault whose directory is readable, or someone with the unlocked machine at the keyboard. A rolled-back **whole file** (an older but valid vault.json) is not detectable.
 
@@ -82,6 +82,35 @@ penny-cua vault remove <id> | generate | totp <id> | passwd | export <file> | im
 ```
 
 Secrets are never accepted as flags unless you pass `--insecure-argv` with `--set name=value` (they would show up in `ps` and shell history).
+
+## Managing the vault over MCP
+
+A calling agent can set up and maintain credentials without the CLI. The tools work on the same `vault.json` as the CLI and the identity tools, so an entry added over MCP is listed by `penny-cua vault list` and typed by `fill_secret`, and the other way round.
+
+| Tool | Scope | Arguments | Returns |
+| --- | --- | --- | --- |
+| `vault_list` | `vault:read` | `query?`, `kind?`, `site?` | `{count, entries: Preview[]}` (`truncated` past 200) |
+| `vault_show` | `vault:read` | `id` | `{entry: Preview}` |
+| `vault_add` | `vault:write` | `kind`, `label`, `site?`, `fields?`, `tags?`, `generate?`, `overwrite?` | `{added}` or, with `overwrite`, `{replaced}`; `generated: [field]` when generate was used |
+| `vault_update` | `vault:write` | `id`, `label?`, `site?`, `tags?`, `fields?`, `remove_fields?`, `generate?`, `overwrite?`, `replace_fields?` | `{updated, fields_set, fields_removed}` |
+| `vault_remove` | `vault:write` | `id` | `{removed: true, id, kind, label}` or `{removed: false, id, reason: "not_found"}` |
+
+A Preview is `{id, kind, label, site?, fields: [names], hints, tags, createdAt, updatedAt}`, the same object `vault list --json` prints. `hints` holds masked forms only (`username: "a***@example.com"`, `service`, `issuer`); passwords, keys, notes and TOTP seeds have no hint.
+
+Create versus overwrite:
+
+- `vault_add` refuses with `vault_conflict` (409) when an entry with the same kind, label (case-insensitive) and site exists, naming its id. `overwrite: true` replaces that entry in place: same id and `createdAt`, every field, the label, site and tags replaced. If several entries match (the CLI allows duplicates), it refuses and asks for `vault_update` by id.
+- `vault_update` adds new fields freely. Changing a field that already has a value refuses with `vault_conflict` unless `overwrite: true`. `remove_fields` deletes named fields (an absent name is `vault_not_found`), and `replace_fields: true` keeps only the fields given. An empty value is never accepted, so nothing is deleted by accident. The entry must keep its kind's required field, and the kind itself cannot change.
+- `generate` (`{field?: "password", length?: 8-128, symbols?: true}`) fills one field with a value made on the server, so a new or rotated password never passes through the calling agent. Rotating an existing field needs `overwrite: true`. Seeds (`totp`, `seed`) and public fields (`url`, `issuer`, `service`) cannot be generated.
+- `vault_remove` of an unknown id changes nothing (the file and `vault.json.bak` stay as they are), so retries are safe. It can delete card records saved by older versions; every other tool treats them as absent or refuses them.
+
+Security:
+
+- No tool returns a stored value. Values sent in `fields`, and generated ones, are registered with the daemon's redactor before the vault sees them, so logs and error messages are scrubbed. The audit log records the entry id and field names only.
+- Ids must match `[A-Za-z0-9_-]{1,64}`, field names `[a-z][a-z0-9_]{0,63}`, and values 1-8192 characters. Labels and tags refuse control characters and bidi overrides, so they cannot spoof terminal output. A site must reduce to a hostname or IP address (no paths, wildcards, credentials or `..`), and the error never echoes the input. The vault's own rules (fields allowed per kind, valid base32 TOTP seeds) apply as for the CLI.
+- Writes go through the same encrypted record format, manifest, 0600 atomic writes and `.bak` copy as every other write, and the tools run one at a time per vault so a conflict check cannot interleave with another write.
+- The daemon never prompts. A locked vault is opened the way the identity tools open it (`PENNY_CUA_VAULT_PASSPHRASE[_FILE]`, keychain or key file); if that fails the tools return `vault_locked` (423), and before `penny-cua vault init` they return `vault_not_initialized` (404).
+- Values in `fields` still travel through the calling agent and its conversation log. Prefer `generate`, or `penny-cua vault add` on the host for secrets that already exist, and give `vault:write` only to clients that need it.
 
 ## Identity tools
 
