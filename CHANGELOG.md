@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.1
 
 Fixes from a Kiro run against command-code / deepseek-v4.1-flash:
 

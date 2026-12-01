@@ -1,6 +1,6 @@
 {
   "name": "penny-cua",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Economical computer-use agent: hand off browser and desktop tasks from any AI agent to a cheap ACP agent on a real computer.",
   "keywords": [
     "computer-use",
