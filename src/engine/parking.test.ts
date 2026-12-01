@@ -504,6 +504,10 @@ describe("the page kept for a continuation", () => {
       "https://shop.example.test/blog/2024-year-in-review",
       "https://shop.example.test/category/strengths-and-weaknesses",
       "https://shop.example.test/products/blue-running-shoes-size-10",
+      "https://shop.example.test/app#/orders/123e4567-e89b-12d3-a456-426614174000",
+      "https://shop.example.test/share/summer-holiday-photos",
+      "https://shop.example.test/s/shoes",
+      "https://shop.example.test/docs#internationalization",
     ]) expect(resumableUrl(url, redact), url).toBe(url);
   });
 
@@ -660,6 +664,46 @@ describe("the page kept for a continuation", () => {
         expect(b.status).toBe("succeeded");
         expect(launches[1]?.driver.calls.some((c) => c.method === "open")).toBe(false);
         for (const id of [a.id, b.id]) expect(readFileSync(join(h.home, "tasks", id, "events.jsonl"), "utf8")).not.toContain(key);
+      });
+    }
+  }
+
+  {
+    // Synthetic values: md5Fixture43 is the standard Base64 of MD5('fixture-43') ("jB+KzZ/JKa3ay7/R6CSC5w=="), whose
+    // own "/" splits it into short path pieces; shareUuid is a made-up v4 UUID standing in for a bearer id.
+    const md5Fixture43 = createHash("md5").update("fixture-43").digest("base64");
+    const shareUuid = "3f2c1a7e-9b4d-4c6e-8a1f-2d3e4f5a6b7c";
+    for (const [label, url] of [
+      ["a padded Base64 key with internal slashes on /share/", `https://shop.example.test/share/${md5Fixture43}`],
+      ["a padded Base64 key with internal slashes on #/share/", `https://shop.example.test/#/share/${md5Fixture43}`],
+      ["a padded Base64 key with internal slashes on #!/view/", `https://shop.example.test/#!/view/${md5Fixture43}`],
+      ["an unpadded slashed Base64 key on /share/", "https://shop.example.test/share/AbC9/dEf2+GhI3"],
+      ["a UUID bearer id on /share/", `https://shop.example.test/share/${shareUuid}`],
+      ["a UUID bearer id on #/share/", `https://shop.example.test/#/share/${shareUuid}`],
+      ["a UUID bearer id on a short /s/ link", `https://shop.example.test/s/${shareUuid}`],
+      ["a 22-character Base64url key that ends in a digit", "https://shop.example.test/share#HkHluntdhIopjussiKyfw7"],
+    ] as const) {
+      it(`drops a URL with ${label}`, () => {
+        expect(md5Fixture43).toContain("/");
+        expect(resumableUrl(url, (t) => t)).toBeUndefined();
+      });
+    }
+
+    for (const [label, url, needle] of [
+      ["a slashed padded Base64 key on /share/", `https://shop.example.test/share/${md5Fixture43}`, md5Fixture43.slice(0, 12)],
+      ["a UUID bearer id on /share/", `https://shop.example.test/share/${shareUuid}`, shareUuid],
+    ] as const) {
+      it(`does not save, reopen or log ${label}`, async () => {
+        const { factory, launches } = recordingFactory(() => (launches.length === 0 ? url : "about:blank"));
+        const h = harness({ config: { browser: { parkSec: 0 } }, script: { turns: [[finish("done")]] }, deps: { browserFactory: factory } });
+        const a = await h.run();
+        const runtime = readFileSync(join(h.home, "tasks", a.id, "session.json"), "utf8");
+        expect(runtime).not.toContain(needle);
+        expect(JSON.parse(runtime)).not.toHaveProperty("lastUrl");
+        const b = await h.run({ resumeFrom: a.id });
+        expect(b.status).toBe("succeeded");
+        expect(launches[1]?.driver.calls.some((c) => c.method === "open")).toBe(false);
+        for (const id of [a.id, b.id]) expect(readFileSync(join(h.home, "tasks", id, "events.jsonl"), "utf8")).not.toContain(needle);
       });
     }
   }

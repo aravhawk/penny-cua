@@ -186,7 +186,12 @@ function wordLike(word: string): boolean {
   const shaped = /^[a-z]+$/.test(word) || /^[A-Z]+$/.test(word) || (/^[A-Za-z][a-z]*(?:[A-Z][a-z]+)*$/.test(word) && humps.slice(1).every((hump) => hump.length >= 3));
   if (!shaped) return false;
   // Words rarely run six consonants together (`strengths` has five); random letters usually do.
-  return humps.every((hump) => !/[^aeiouy]{6,}/i.test(hump));
+  if (!humps.every((hump) => !/[^aeiouy]{6,}/i.test(hump))) return false;
+  if (word.length < 16) return true;
+  // A long run of letters with no separator is a key more often than a word: a long word needs the vowels of
+  // one (`internationalization`), and long camel case needs every hump, the first included, to be a word.
+  if (/^[a-z]+$/.test(word) || /^[A-Z]+$/.test(word)) return word.replace(/[^aeiouy]/gi, "").length / word.length >= 0.3;
+  return humps.every((hump) => hump.length >= 3);
 }
 
 /** Readable text: words (see {@link wordLike}) and short numbers, joined by `-`, `_` or spaces (`2024-year-in-review`). */
@@ -231,6 +236,28 @@ function decode(text: string): string | undefined {
   }
 }
 
+/** Path words that put the next segments' bearer id or key in the URL (`/share/<id>`, `#/s/<key>`). */
+const SHARE_ROUTE = new Set(["share", "shared", "sharing", "s", "l", "link", "links", "shortlink", "sharelink", "publiclink"]);
+
+/**
+ * A path (the URL's, or a client-side route's) that may be stored. It is judged whole before its segments, since
+ * a Base64 key's own `/` would otherwise split it into harmless-looking pieces: any segment ending in Base64
+ * padding (`=`, `==`, `%3D`) drops it, and on a share route (see {@link SHARE_ROUTE}) everything after the share
+ * word is the shared item's key or bearer id and must be readable words (a UUID there is a bearer id, not a
+ * record). Then every segment must pass {@link segmentOk}.
+ */
+function pathOk(path: string, redact: (text: string) => string): boolean {
+  if (/(?:=|%3D)(?:\/|$)/i.test(path)) return false;
+  const segments = path.split("/");
+  const share = segments.findIndex((raw) => SHARE_ROUTE.has((decode(raw) ?? "").toLowerCase()));
+  if (share >= 0) {
+    const rest = segments.slice(share + 1).filter(Boolean);
+    const whole = rest.map((raw) => decode(raw) ?? "\u0000").join("/");
+    if (rest.length > 0 && (keyLike(whole) || !rest.every((raw) => readable(decode(raw) ?? "")))) return false;
+  }
+  return segments.every((raw) => segmentOk(raw, redact));
+}
+
 /** A path or client-side route segment that may be stored: readable or a short id, never a key, credential route or secret. */
 function segmentOk(raw: string, redact: (text: string) => string): boolean {
   const segment = decode(raw);
@@ -265,7 +292,7 @@ function fragmentOk(fragment: string, redact: (text: string) => string): boolean
   if (route) {
     const [path = "", query] = fragment.slice(route[0].length - 1).split(/\?(.*)/s);
     if (!/^[A-Za-z0-9/_.~%-]*$/.test(path)) return false;
-    if (!path.split("/").every((raw) => segmentOk(raw, redact))) return false;
+    if (!pathOk(path, redact)) return false;
     return query === undefined || paramsOk(new URLSearchParams(query), redact, true);
   }
   if (!fragment.includes("=")) {
@@ -299,7 +326,7 @@ export function resumableUrl(url: string, redact: (text: string) => string): str
   if (parsed.username || parsed.password) return undefined;
   const decodedWhole = decode(trimmed);
   if (decodedWhole === undefined || redact(decodedWhole) !== decodedWhole || decodedWhole.includes("@")) return undefined;
-  if (!parsed.pathname.split("/").every((raw) => segmentOk(raw, redact))) return undefined;
+  if (!pathOk(parsed.pathname, redact)) return undefined;
   if (!paramsOk(parsed.searchParams, redact, false)) return undefined;
   if (!fragmentOk(parsed.hash.replace(/^#/, ""), redact)) return undefined;
   return trimmed;
