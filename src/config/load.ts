@@ -78,7 +78,8 @@ interface Inputs {
 /** Read the file, PENNY_CUA_HEADLESS and overrides; problems with the inputs themselves are returned, never thrown. */
 function readInputs(opts: LoadOptions): Inputs {
   const p = paths(pennyHome(opts.home));
-  const explicit = opts.file ?? process.env["PENNY_CUA_CONFIG"];
+  // An empty PENNY_CUA_CONFIG means unset, not a file named "".
+  const explicit = opts.file ?? (process.env["PENNY_CUA_CONFIG"]?.trim() || undefined);
   const location = explicit ?? p.config;
   const issues: ConfigIssue[] = [];
   let raw: Record<string, unknown> = {};
