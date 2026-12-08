@@ -159,6 +159,9 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
   const sendOAuth = (res: ServerResponse, r: OAuthResponse): void => {
     if (r.html !== undefined) {
       res.setHeader("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'");
+      // Under "no-referrer" browsers send "Origin: null" on the pairing form's POST, which the origin check rejects.
+      // "same-origin" keeps the real origin on that same-origin POST and still sends nothing to other sites.
+      res.setHeader("Referrer-Policy", "same-origin");
       res.writeHead(r.status, { "Content-Type": "text/html; charset=utf-8", "Content-Length": Buffer.byteLength(r.html), ...r.headers });
       res.end(r.html);
       return;
@@ -305,7 +308,13 @@ export async function startServer(opts: StartServerOptions): Promise<RunningServ
     try {
       const rawUrl = req.url ?? "/";
       if (rawUrl.length > MAX_URL_LENGTH) return send(res, 414, { error: "uri_too_long" });
-      const url = new URL(rawUrl, "http://x");
+      let url: URL;
+      try {
+        url = new URL(rawUrl, "http://x");
+      } catch {
+        // A request target like "//" does not parse: that is the client's mistake, not a server error.
+        return send(res, 400, { error: "bad_request", message: "Malformed request URL" });
+      }
 
       if (url.pathname === "/healthz" && (req.method === "GET" || req.method === "HEAD")) return send(res, 200, { status: "ok" });
 

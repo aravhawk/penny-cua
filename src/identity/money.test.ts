@@ -31,3 +31,19 @@ describe("tolerance", () => {
     expect(tolerance(1000)).toBe(5);
   });
 });
+
+describe("extractAmounts next to other numbers", () => {
+  it("does not join a price with a number that follows it", () => {
+    expect(extractAmounts("Total $49.99 2 items").map((a) => a.value)).toEqual([49.99]);
+    expect(extractAmounts("Total $49.99\n2 items").map((a) => a.value)).toEqual([49.99]);
+    expect(extractAmounts("$20 3 items").map((a) => a.value)).toEqual([20]);
+    expect(extractAmounts("Total $12.50 2026").map((a) => a.value)).toEqual([12.5]);
+    expect(extractAmounts("$20 3000 points").map((a) => a.value)).toEqual([20]);
+  });
+
+  it("still reads a space as a thousands separator", () => {
+    expect(extractAmounts("Total 1 234,56 EUR").map((a) => a.value)).toEqual([1234.56]);
+    expect(extractAmounts("€1 234 567,89").map((a) => a.value)).toEqual([1234567.89]);
+    expect(extractAmounts("1\u00a0234,56 EUR").map((a) => a.value)).toEqual([1234.56]);
+  });
+});

@@ -57,3 +57,14 @@ describe("StuckTracker", () => {
     expect(u.record("click @e8", "p", missing)).toBeUndefined();
   });
 });
+
+describe("nameOfRef with a CSS selector", () => {
+  it("treats the selector as literal text instead of a pattern", () => {
+    const snapshot = '- button "Place order" [ref=e2]\n- link "a.b" [ref=e1x]';
+    expect(nameOfRef(snapshot, '[data-testid="submit-button"]')).toBeUndefined();
+    expect(nameOfRef(snapshot, "[data-test=buy-btn]")).toBeUndefined();
+    expect(nameOfRef(snapshot, "(")).toBeUndefined();
+    expect(nameOfRef(snapshot, "e.")).toBeUndefined();
+    expect(nameOfRef(snapshot, "@e2")).toBe("Place order");
+  });
+});

@@ -22,7 +22,8 @@ export const snapshotKey = (snapshot: string): string => createHash("sha1").upda
 
 /** Name of the element a ref points at in a snapshot, when it has one. */
 export function nameOfRef(snapshot: string | undefined, ref: string): string | undefined {
-  const id = ref.replace(/^@/, "");
+  // The ref may be a CSS selector the agent passed instead of a snapshot ref: match it literally, never as a pattern.
+  const id = ref.replace(/^@/, "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   for (const line of (snapshot ?? "").split("\n")) {
     if (!new RegExp("ref=" + id + "\\b").test(line)) continue;
     return ROW.exec(line)?.[2];

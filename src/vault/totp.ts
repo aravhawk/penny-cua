@@ -64,7 +64,12 @@ export function parseTotpSecret(input: string): TotpParams {
   const q = url.searchParams;
   const secret = q.get("secret");
   if (!secret) throw new InvalidInputError("otpauth URI has no secret parameter");
-  const label = decodeURIComponent(url.pathname.replace(/^\//, ""));
+  let label: string;
+  try {
+    label = decodeURIComponent(url.pathname.replace(/^\//, ""));
+  } catch {
+    throw new InvalidInputError("Invalid otpauth URI");
+  }
   const sep = label.indexOf(":");
   const issuer = q.get("issuer") ?? (sep > 0 ? label.slice(0, sep).trim() : undefined);
   const account = (sep >= 0 ? label.slice(sep + 1) : label).trim() || undefined;

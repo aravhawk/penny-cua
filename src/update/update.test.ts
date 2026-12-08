@@ -69,6 +69,8 @@ beforeEach(() => {
   git(origin, "init", "-q", "-b", "main");
   git(origin, "config", "user.name", "fixture");
   git(origin, "config", "user.email", "fixture@example.com");
+  // The fixture's tags must be unsigned whatever the developer's own git config says, or "unverifiable" is not what is tested.
+  for (const key of ["commit.gpgsign", "tag.gpgsign", "tag.forceSignAnnotated"]) git(origin, "config", key, "false");
   release("1.0.0", { tag: false });
   git(dir, "clone", "-q", origin, root);
   git(root, "config", "user.name", "fixture");

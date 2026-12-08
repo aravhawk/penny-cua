@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+Fixes from a correctness audit:
+
+- A browser click with a CSS selector such as `[data-testid="submit-button"]` no longer throws `Invalid regular expression` when vision watch is on; the selector was read as a pattern.
+- `get_email_code` and `get_email_link` no longer fail when a mail in the window has a numeric HTML entity outside Unicode (`&#99999999;`), and an escaped entity (`&amp;lt;`) is decoded once.
+- The page total on a checkout is no longer joined with a number after it: `Total $49.99 2 items` reads as 49.99, not 49992, which made `fill_payment_card` refuse and cancel an approved card. A space still counts as a thousands separator (`1 234,56`).
+- A question withdrawn, or a task that ended, while the question's screenshot was being taken no longer opens the question and parks the task. This left a payment that Link had already approved waiting for an answer.
+- `limits.questionTimeoutSec` and `update.intervalHours` above about 24.8 days no longer turn into a 1 ms timer (every question expiring at once, or an update check in a tight loop); the wait is capped at that length.
+- The OAuth pairing page is sent with `Referrer-Policy: same-origin`. With `no-referrer`, browsers send `Origin: null` on the form's POST, which the origin check refuses.
+- A request target that does not parse (`GET //`) gets 400 instead of 500 and an error log line.
+- `service install` pins a home that comes from `PENNY_CUA_HOME` into the unit and writes absolute paths; before, the daemon ran on `~/.penny-cua` while the CLI used the other home.
+- `penny-cua update` checks every task before it swaps the install, not only the newest 100, so an older task that is still queued or waiting for an answer is no longer interrupted.
+- `run --schema` with a missing or invalid file fails before the engine starts instead of leaving it open.
+- The cron day-of-week field `7/2` means Sunday instead of an entry that never fires, and an `otpauth://` label with a broken percent-escape is reported as an invalid URI.
+
 ## 1.1.1
 
 Fixes from a Kiro run against command-code / deepseek-v4.1-flash:

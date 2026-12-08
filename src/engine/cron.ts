@@ -67,7 +67,8 @@ function parseField(text: string, def: FieldDef): Set<number> {
       if (start > end) throw new InvalidInputError(`cron ${def.name}: range ${range} is reversed`);
     } else {
       start = parseValue(range, def);
-      end = stepText === undefined ? start : def.name === "day-of-week" ? 6 : def.max;
+      // "7/2" in day-of-week starts past 6: keep the start itself so the field is never empty.
+      end = stepText === undefined ? start : Math.max(start, def.name === "day-of-week" ? 6 : def.max);
     }
     for (let v = start; v <= end; v += step) out.add(def.name === "day-of-week" && v === 7 ? 0 : v);
   }

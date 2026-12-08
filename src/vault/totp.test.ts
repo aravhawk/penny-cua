@@ -88,3 +88,11 @@ describe("secret parsing", () => {
     expect(() => parseTotpSecret("otpauth://totp/x?secret=JBSWY3DPEHPK3PXP&algorithm=MD5")).toThrow(/algorithm/);
   });
 });
+
+describe("otpauth label with a broken percent-escape", () => {
+  it("is reported as an invalid URI, not as a raw URIError", () => {
+    const parse = () => parseTotpSecret("otpauth://totp/100%:bob?secret=JBSWY3DPEHPK3PXP");
+    expect(parse).toThrow("Invalid otpauth URI");
+    expect(parse).not.toThrow(URIError);
+  });
+});

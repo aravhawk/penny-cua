@@ -62,3 +62,15 @@ describe("extractLinks", () => {
     expect(links.map((l) => l.url)).toEqual(["https://b.example.org/verify?t=2"]);
   });
 });
+
+describe("HTML entities in untrusted mail", () => {
+  it("does not throw on a numeric entity outside Unicode", () => {
+    expect(htmlToText("<p>Go&#99999999;now&#x110000;</p>")).toBe("Go\ufffdnow\ufffd");
+    const links = extractLinks({ html: "<a href='https://x.example.com/verify?t=1'>Verify&#99999999;</a>" });
+    expect(links.map((l) => l.url)).toEqual(["https://x.example.com/verify?t=1"]);
+  });
+
+  it("decodes valid numeric entities and decodes an escaped entity only once", () => {
+    expect(htmlToText("<p>&#65;&#x42; &amp;lt;b&amp;gt; Tom &amp; Jerry&#39;s</p>")).toBe("AB &lt;b&gt; Tom & Jerry's");
+  });
+});
