@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } 
 import { homedir, platform, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { parseEnv } from "node:util";
-import { PennyError } from "../util/errors.js";
+import { InvalidInputError, PennyError } from "../util/errors.js";
 import { runExec, type ExecResult } from "../util/exec.js";
 import { selfCommand } from "../util/self.js";
 import { readHttpState } from "./http-state.js";
@@ -238,7 +238,9 @@ export async function restartService(ctx: ServiceContext): Promise<void> {
 /** The command that prints (and optionally follows) the service log; the CLI runs it with inherited stdio. */
 export function logsCommand(ctx: ServiceContext, opts: { follow?: boolean; lines?: number }): { command: string; args: string[] } {
   requireSupported(ctx);
-  const lines = String(opts.lines ?? 100);
+  const n = opts.lines ?? 100;
+  if (!Number.isInteger(n) || n < 0) throw new InvalidInputError("--lines must be a non-negative integer");
+  const lines = String(n);
   if (ctx.platform === "darwin") return { command: "tail", args: ["-n", lines, ...(opts.follow ? ["-f"] : []), logFile(ctx)] };
   return { command: "journalctl", args: ["--user", "-u", SERVICE_NAME, "-n", lines, "--no-pager", ...(opts.follow ? ["-f"] : [])] };
 }
