@@ -6,6 +6,7 @@ import type { Paths } from "../../config/paths.js";
 import { controlRequest } from "../../engine/control.js";
 import { TaskStore } from "../../engine/store.js";
 import { isTerminal, type Task, type TaskEvent, type TaskStatus } from "../../types.js";
+import { InvalidInputError } from "../../util/errors.js";
 import { sleep } from "../../util/time.js";
 
 /** Lazily resolved configuration (global flags such as --home are parsed after commands are registered). */
@@ -76,13 +77,15 @@ export function register(program: Command, ctx: TasksCommandContext): void {
     .option("-n, --limit <n>", "maximum rows", "20")
     .option("--json", "print JSON")
     .action((opts: { status?: string[]; limit: string; json?: boolean }) => {
+      const limit = Number(opts.limit);
+      if (!Number.isInteger(limit) || limit < 0) throw new InvalidInputError("--limit must be a non-negative integer");
       const { store: s } = store();
       const statuses = opts.status as TaskStatus[] | undefined;
       const rows = s
         .loadAll()
         .filter((t) => !statuses || statuses.includes(t.status))
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-        .slice(0, Number(opts.limit) || 20);
+        .slice(0, limit);
       if (opts.json) return console.log(JSON.stringify(rows.map(withoutSecret), null, 2));
       if (rows.length === 0) return console.log("No tasks.");
       console.log(`${pad("ID", 18)} ${pad("STATUS", 16)} ${pad("AGE", 6)} ${pad("COST", 9)} PROMPT`);

@@ -199,7 +199,14 @@ describe("macOS service", () => {
     expect(await serviceStatus(ctx)).toMatchObject({ running: true, pid: 99, healthy: true });
     await restartService(ctx);
     expect(calls).toContain("launchctl kickstart -k gui/501/ai.penny-cua");
-    expect(logsCommand(ctx, { lines: 5 }).command).toBe("tail");
+    const cmd = logsCommand(ctx, { lines: 5 });
+    expect(cmd.command).toBe("tail");
+    expect(cmd.args.slice(0, 2)).toEqual(["-n", "5"]);
+    expect(logsCommand(ctx, { lines: 0 }).args[1]).toBe("0");
+    expect(logsCommand(ctx, {}).args[1]).toBe("100");
+    expect(() => logsCommand(ctx, { lines: Number.NaN })).toThrow(/non-negative integer/);
+    expect(() => logsCommand(ctx, { lines: -5 })).toThrow(/non-negative integer/);
+    expect(() => logsCommand(ctx, { lines: 2.5 })).toThrow(/non-negative integer/);
   });
 
   it("is unsupported elsewhere", async () => {
