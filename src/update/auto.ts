@@ -10,6 +10,14 @@ const HEALTHY_AFTER_MS = 60_000;
 /** Exit status that asks the service manager to start the daemon again (systemd on-failure, launchd KeepAlive). */
 export const RESTART_EXIT_CODE = 75;
 
+/** Longest delay a Node timer takes; anything above it fires after 1 ms instead. */
+const MAX_TIMER_MS = 2_147_483_647;
+
+/** Delay between update checks. Capped (about 24.8 days) so a large `update.intervalHours` cannot turn into a 1 ms loop. */
+export function updateIntervalMs(intervalHours: number): number {
+  return Math.min(intervalHours * 3_600_000, MAX_TIMER_MS);
+}
+
 export interface UpdateLoopOptions {
   config: Config;
   paths: Paths;
@@ -58,7 +66,7 @@ export function startUpdateLoop(opts: UpdateLoopOptions): () => void {
     }
   };
   const first = setTimeout(() => void check(), FIRST_CHECK_MS);
-  const repeat = setInterval(() => void check(), config.update.intervalHours * 3_600_000);
+  const repeat = setInterval(() => void check(), updateIntervalMs(config.update.intervalHours));
   timers.push(first, repeat);
   for (const timer of timers) timer.unref();
   return () => timers.forEach((t) => clearTimeout(t));

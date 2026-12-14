@@ -23,7 +23,8 @@ export function register(program: Command, load: () => LoadedConfig): void {
       const install = detectInstall();
       const idle = async (): Promise<boolean> => {
         try {
-          return !(await controlRequest<Task[]>(paths.runDir, "GET", "/tasks")).some((t) => ACTIVE.has(t.status));
+          // Without a limit the daemon lists only its newest 100 tasks, and an older one may still be queued or waiting.
+          return !(await controlRequest<Task[]>(paths.runDir, "GET", "/tasks?limit=1000000")).some((t) => ACTIVE.has(t.status));
         } catch (err) {
           if (err instanceof DaemonNotRunningError) return true;
           throw err;
