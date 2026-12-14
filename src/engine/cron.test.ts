@@ -141,3 +141,12 @@ describe("Scheduler", () => {
     scheduler.stop();
   });
 });
+
+describe("day-of-week 7 with a step", () => {
+  it("means Sunday instead of an entry that never fires", () => {
+    expect([...parseCron("0 9 * * 7/2").daysOfWeek]).toEqual([0]);
+    expect([...parseCron("0 9 * * 7").daysOfWeek]).toEqual([0]);
+    expect([...parseCron("0 9 * * 1/2").daysOfWeek].sort()).toEqual([1, 3, 5]);
+    expect(nextCronRun(parseCron("0 9 * * 7/2"), new Date("2026-12-08T12:00:00Z"), "UTC")?.toISOString()).toBe("2026-12-13T09:00:00.000Z");
+  });
+});
