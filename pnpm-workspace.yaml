@@ -8,3 +8,7 @@ allowBuilds:
 # Security pins for transitive dependencies (GHSA-w3gc-668g-rf8f: cross-spawn <7.1.1).
 overrides:
   cross-spawn: 7.1.2
+
+# Permit the security patch during pnpm’s default release cooldown.
+minimumReleaseAgeExclude:
+  - hono@4.13.27
