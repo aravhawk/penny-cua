@@ -42,6 +42,16 @@ afterEach(async () => {
 });
 
 describe("tasks list / get", () => {
+  it.each(["abc", "-5", "2.5"])("rejects invalid list limit %s", async (value) => {
+    await expect(run(program(), "list", "-n", value)).rejects.toThrow("--limit must be a non-negative integer");
+  });
+
+  it("honors a zero row limit", async () => {
+    store.save(task("task_a", "queued"));
+    await run(program(), "list", "-n", "0", "--json");
+    expect(out).toEqual(["[]"]);
+  });
+
   it("lists newest first, filters by status and prints JSON", async () => {
     store.save(task("task_old", "succeeded", { createdAt: "2026-01-01T00:00:00.000Z" }));
     store.save(task("task_new", "failed", { createdAt: "2026-02-01T00:00:00.000Z" }));
