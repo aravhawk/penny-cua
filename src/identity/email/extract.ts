@@ -20,16 +20,16 @@ export function htmlToText(html: string): string {
   ).trim();
 }
 
+/** A numeric character reference as text; one outside Unicode (mail is untrusted) becomes U+FFFD instead of throwing. */
+const codePoint = (n: number): string => (Number.isInteger(n) && n >= 0 && n <= 0x10ffff ? String.fromCodePoint(n) : "\ufffd");
+
+const namedEntities: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
+
 function decodeEntities(text: string): string {
-  return text
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;|&apos;/g, "'")
-    .replace(/&nbsp;/g, " ")
-    .replace(/&#(\d+);/g, (_m, d: string) => String.fromCodePoint(Number(d)))
-    .replace(/&#x([0-9a-f]+);/gi, (_m, h: string) => String.fromCodePoint(parseInt(h, 16)));
+  return text.replace(/&(amp|lt|gt|quot|apos|nbsp|#\d+|#[xX][0-9a-fA-F]+);/g, (match, entity: string) => {
+    if (!entity.startsWith("#")) return namedEntities[entity] ?? match;
+    return codePoint(Number(entity.slice(1).replace(/^[xX]/, "0x")));
+  });
 }
 
 /**

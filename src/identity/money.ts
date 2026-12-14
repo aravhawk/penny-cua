@@ -38,7 +38,8 @@ export function parseMoney(raw: string): number | undefined {
 
 /** Every price-looking amount in a snippet, in order of appearance. */
 export function extractAmounts(text: string): Amount[] {
-  const re = /(?:(USD|EUR|GBP|CAD|AUD|NZD|JPY|CNY|INR|CHF|SGD|HKD|MXN|KRW)\s*|([$€£¥₹₩])\s*)?(\d[\d.,\s]*\d|\d)(?:\s*(USD|EUR|GBP|CAD|AUD|NZD|JPY|CNY|INR|CHF|SGD|HKD|MXN|KRW))?/g;
+  // A space inside the number counts only as a thousands separator ("1 234,56"); otherwise "$49.99 2 items" would read as 49992.
+  const re = /(?:(USD|EUR|GBP|CAD|AUD|NZD|JPY|CNY|INR|CHF|SGD|HKD|MXN|KRW)\s*|([$€£¥₹₩])\s*)?(\d{1,3}(?:[ \u00a0\u2009\u202f]\d{3})+(?!\d)(?:[.,]\d+)?|\d[\d.,]*\d|\d)(?:\s*(USD|EUR|GBP|CAD|AUD|NZD|JPY|CNY|INR|CHF|SGD|HKD|MXN|KRW))?/g;
   const out: Amount[] = [];
   for (const m of text.matchAll(re)) {
     const code = m[1] ?? m[4];
