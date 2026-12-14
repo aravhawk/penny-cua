@@ -46,6 +46,8 @@ const APPROVAL_VALUES: Record<QuestionKind, readonly string[] | undefined> = {
   choice: undefined,
 };
 const MAX_ANSWER_CHARS = 4000;
+/** Longest delay a Node timer takes; anything above it fires after 1 ms, which would expire a question at once. */
+const MAX_TIMER_MS = 2_147_483_647;
 
 /** Check an answer against its question and return the normalized form. */
 export function validateAnswer(question: Question, answer: Answer, now = Date.now()): Answer {
@@ -127,6 +129,10 @@ export class HitlBroker {
     const timeoutSec = input.timeoutSec ?? this.defaultTimeoutSec;
     const createdAt = new Date(this.now());
     const screenshotArtifactId = input.includeScreenshot ? await this.host.screenshot?.(taskId).catch(() => undefined) : undefined;
+    // The capture is the only await before the question opens: the caller may have withdrawn it, or the task ended, meanwhile.
+    if (signal?.aborted) throw new QuestionCancelledError("question withdrawn");
+    const current = this.host.getTask(taskId);
+    if (!current || current.status !== "running") throw new ConflictError(`task is ${current?.status ?? "gone"}, cannot ask a question`);
     const question: Question = {
       id: newId("q"),
       taskId,
@@ -151,7 +157,7 @@ export class HitlBroker {
         });
         this.resume(taskId, open);
         reject(new QuestionTimeoutError(timeoutSec));
-      }, timeoutSec * 1000);
+      }, Math.min(timeoutSec * 1000, MAX_TIMER_MS));
       timer.unref();
       signal?.addEventListener(
         "abort",
