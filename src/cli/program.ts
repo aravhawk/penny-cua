@@ -1,4 +1,4 @@
-import { Command } from "commander";
+import { Command, InvalidArgumentError } from "commander";
 import { loadConfig, loadConfigLenient, type LoadedConfig } from "../config/load.js";
 import { registerTasksCommand, registerToolsMcpCommand } from "../engine/index.js";
 import type { ConfigInput } from "../config/schema.js";
@@ -17,13 +17,19 @@ import { register as registerUpdate } from "./commands/update.js";
 import { register as registerPayments } from "./commands/payments.js";
 import { VERSION } from "../version.js";
 
+/** Reject `--home ""` / `--config ""`, which would otherwise be ignored silently and fall back to the defaults. */
+function nonEmptyPath(value: string): string {
+  if (!value.trim()) throw new InvalidArgumentError("must not be empty");
+  return value;
+}
+
 /** The penny-cua command tree. main.ts parses argv with it; tests walk it to check documented commands and flags. */
 export function createProgram(): Command {
   const program = new Command("penny-cua")
     .description("Economical computer-use agent: hand browser and desktop tasks to a cheap ACP agent")
     .version(VERSION)
-    .option("--home <dir>", "state directory (default ~/.penny-cua, env PENNY_CUA_HOME)")
-    .option("--config <file>", "config file (default <home>/config.json, env PENNY_CUA_CONFIG)");
+    .option("--home <dir>", "state directory (default ~/.penny-cua, env PENNY_CUA_HOME)", nonEmptyPath)
+    .option("--config <file>", "config file (default <home>/config.json, env PENNY_CUA_CONFIG)", nonEmptyPath);
 
   /** Global --home / --config, read at action time (after commander parsed them). */
   function location(): { home?: string; file?: string; requireFile: true } {
