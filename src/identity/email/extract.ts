@@ -20,16 +20,20 @@ export function htmlToText(html: string): string {
   ).trim();
 }
 
+/** A numeric character reference as text; one outside Unicode (mail is untrusted) becomes U+FFFD instead of throwing. */
+const codePoint = (n: number): string => (Number.isInteger(n) && n >= 0 && n <= 0x10ffff ? String.fromCodePoint(n) : "\ufffd");
+
 function decodeEntities(text: string): string {
   return text
-    .replace(/&amp;/g, "&")
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
     .replace(/&quot;/g, '"')
     .replace(/&#39;|&apos;/g, "'")
     .replace(/&nbsp;/g, " ")
-    .replace(/&#(\d+);/g, (_m, d: string) => String.fromCodePoint(Number(d)))
-    .replace(/&#x([0-9a-f]+);/gi, (_m, h: string) => String.fromCodePoint(parseInt(h, 16)));
+    .replace(/&#(\d+);/g, (_m, d: string) => codePoint(Number(d)))
+    .replace(/&#x([0-9a-f]+);/gi, (_m, h: string) => codePoint(parseInt(h, 16)))
+    // Last, so an escaped entity ("&amp;lt;") decodes once to "&lt;" and not twice to "<".
+    .replace(/&amp;/g, "&");
 }
 
 /**
