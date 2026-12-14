@@ -18,7 +18,7 @@ function setup(timeoutSec = 60) {
     screenshot: async () => "art_shot",
     waited: (_id, ms) => void waited.push(ms),
   };
-  return { task, events, asked, waited, broker: new HitlBroker(host, timeoutSec) };
+  return { task, events, asked, waited, host, broker: new HitlBroker(host, timeoutSec) };
 }
 
 beforeEach(() => vi.useFakeTimers());
@@ -183,5 +183,53 @@ describe("HitlBroker withdrawn questions", () => {
     broker.answer("task_1", asked[0]?.id ?? "", { value: "fine" });
     ac.abort();
     await expect(pending).resolves.toEqual({ value: "fine" });
+  });
+});
+
+describe("HitlBroker while the screenshot is being captured", () => {
+  function slowScreenshot() {
+    const ctx = setup();
+    let finish: (id: string) => void = () => undefined;
+    ctx.host.screenshot = () => new Promise<string>((resolve) => (finish = resolve));
+    return { ...ctx, finish: () => finish("art_shot") };
+  }
+
+  it("does not open a question that was withdrawn during the capture", async () => {
+    const { task, asked, broker, finish } = slowScreenshot();
+    const ac = new AbortController();
+    const pending = broker.ask("task_1", { kind: "payment", prompt: "pay", payment: { amount: "1", currency: "USD" }, includeScreenshot: true }, { signal: ac.signal });
+    const assertion = expect(pending).rejects.toBeInstanceOf(QuestionCancelledError);
+    await vi.advanceTimersByTimeAsync(0);
+    ac.abort();
+    finish();
+    await assertion;
+    expect(asked).toHaveLength(0);
+    expect(task.status).toBe("running");
+    expect(broker.pendingQuestion("task_1")).toBeUndefined();
+  });
+
+  it("does not park a task that ended during the capture", async () => {
+    const { task, asked, broker, finish } = slowScreenshot();
+    const pending = broker.ask("task_1", { kind: "text", prompt: "which?", includeScreenshot: true });
+    const assertion = expect(pending).rejects.toThrow(/task is cancelled/);
+    await vi.advanceTimersByTimeAsync(0);
+    task.status = "cancelled";
+    finish();
+    await assertion;
+    expect(asked).toHaveLength(0);
+    expect(task.status).toBe("cancelled");
+    expect(task.pendingQuestion).toBeUndefined();
+  });
+});
+
+describe("HitlBroker with a timeout longer than a timer can hold", () => {
+  it("keeps the question open instead of expiring it after a millisecond", async () => {
+    const { task, broker } = setup(30 * 86_400);
+    const pending = broker.ask("task_1", { kind: "text", prompt: "take your time" });
+    pending.catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(task.status).toBe("waiting_input");
+    expect(broker.pendingQuestion("task_1")?.prompt).toBe("take your time");
+    broker.cancel("task_1", "done");
   });
 });
