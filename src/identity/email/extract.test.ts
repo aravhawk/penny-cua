@@ -71,6 +71,7 @@ describe("HTML entities in untrusted mail", () => {
   });
 
   it("decodes valid numeric entities and decodes an escaped entity only once", () => {
+    expect(htmlToText("<p>&#38;amp; &#x26;amp; &#38;#x41;</p>")).toBe("&amp; &amp; &#x41;");
     expect(htmlToText("<p>&#65;&#x42; &amp;lt;b&amp;gt; Tom &amp; Jerry&#39;s</p>")).toBe("AB &lt;b&gt; Tom & Jerry's");
   });
 });
