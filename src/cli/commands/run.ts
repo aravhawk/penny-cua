@@ -95,8 +95,6 @@ export function register(program: Command, load: () => LoadedConfig): void {
     .option("--no-interactive", "never prompt on the terminal: wait for answers via `penny-cua tasks answer`")
     .action(async (words: string[], o: RunOptions) => {
       const { config, paths } = load();
-      // Read the schema before the engine starts: a missing or invalid file must fail without leaving an engine open.
-      const outputSchema = o.schema ? (JSON.parse(readFileSync(o.schema, "utf8")) as Record<string, unknown>) : undefined;
       const delegated = await daemonRunning(paths.runDir);
       const app = delegated ? undefined : await createApp({ config, paths, logger: createLogger({ level: "warn" }) });
       const engine: DaemonClient = app?.engine ?? daemonClient(paths.runDir, paths.tasksDir);
@@ -116,7 +114,7 @@ export function register(program: Command, load: () => LoadedConfig): void {
         scheduleHint: o.offPeak ? "off_peak" : undefined,
         resumeFrom: o.resume,
       };
-      if (outputSchema) spec.outputSchema = outputSchema;
+      if (o.schema) spec.outputSchema = JSON.parse(readFileSync(o.schema, "utf8")) as Record<string, unknown>;
       const interactive = o.interactive !== false && Boolean(process.stdin.isTTY);
       const say = (text: string) => {
         if (!o.quiet) process.stderr.write(text + "\n");

@@ -1,27 +1,15 @@
 import { spawn } from "node:child_process";
-import { homedir } from "node:os";
-import { join, resolve } from "node:path";
 import type { Command } from "commander";
 import type { LoadedConfig } from "../../config/load.js";
+import { pennyHome } from "../../config/paths.js";
 import { defaultServiceContext, installService, logsCommand, restartService, serviceStatus, uninstallService, type ServiceContext, type ServiceStatus } from "../../service/manager.js";
 
-/**
- * Variables the unit must carry so the daemon uses the same home and config as this command. The service manager
- * does not inherit the shell's environment, so a home that comes from PENNY_CUA_HOME is pinned too, and paths are
- * made absolute because the service runs in another working directory.
- */
-export function serviceEnv(loaded: Pick<LoadedConfig, "paths" | "location">): Record<string, string> {
-  const { paths, location } = loaded;
-  const env: Record<string, string> = {};
-  const home = resolve(paths.home);
-  if (home !== join(homedir(), ".penny-cua")) env["PENNY_CUA_HOME"] = home;
-  if (location !== paths.config) env["PENNY_CUA_CONFIG"] = resolve(location);
-  return env;
-}
-
 export function serviceContext(loaded: LoadedConfig): ServiceContext {
-  const { config, paths } = loaded;
-  return defaultServiceContext({ stateDir: paths.home, server: { host: config.server.host, port: config.server.port }, env: serviceEnv(loaded) });
+  const { config, paths, location } = loaded;
+  const env: Record<string, string> = {};
+  if (paths.home !== pennyHome()) env["PENNY_CUA_HOME"] = paths.home;
+  if (location !== paths.config) env["PENNY_CUA_CONFIG"] = location;
+  return defaultServiceContext({ stateDir: paths.home, server: { host: config.server.host, port: config.server.port }, env });
 }
 
 export function describeStatus(s: ServiceStatus): string[] {
