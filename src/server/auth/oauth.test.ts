@@ -137,6 +137,22 @@ describe("authorization code + PKCE with a pairing code", () => {
     expect(html).toContain("Claude");
   });
 
+  it("lets a browser submit the pairing form: the page keeps its origin on the POST, and Origin: null stays refused", async () => {
+    const clientId = await register();
+    const { challenge } = pkce();
+    const page = await fetch(`${ts.url}/oauth/authorize?${new URLSearchParams(authorizeParams(clientId, challenge))}`);
+    // Under "no-referrer" a browser sends "Origin: null" on the form POST, which the origin check rejects.
+    expect(page.headers.get("referrer-policy")).toBe("same-origin");
+    const submit = (origin: string, code: string) => {
+      const init = form({ ...authorizeParams(clientId, challenge), pairing_code: code });
+      return fetch(`${ts.url}/oauth/authorize`, { ...init, headers: { ...init.headers, Origin: origin } });
+    };
+    expect((await submit("null", pairing.create(["tasks"]).code)).status).toBe(403);
+    const ok = await submit(new URL(ts.url).origin, pairing.create(["tasks"]).code);
+    expect(ok.status).toBe(302);
+    expect(ok.headers.get("referrer-policy")).toBe("no-referrer");
+  });
+
   it("completes the full flow and the access token works against /mcp with the paired scopes", async () => {
     const { clientId, verifier, code } = await obtainCode(["tasks"]);
     const res = await exchange(clientId, code, verifier);
