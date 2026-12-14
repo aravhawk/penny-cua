@@ -129,6 +129,14 @@ describe("request validation", () => {
     expect(JSON.parse(nf.body)).toEqual({ error: "not_found" });
   });
 
+  it("answers a request target that does not parse with 400, not a server error", async () => {
+    ts = await startTestServer();
+    const res = await raw(ts, { path: "//" });
+    expect(res.status).toBe(400);
+    expect(JSON.parse(res.body)).toMatchObject({ error: "bad_request" });
+    expect((await raw(ts, { path: "/healthz" })).status).toBe(200);
+  });
+
   it("answers 504 when a request exceeds the request timeout", async () => {
     ts = await startTestServer({ server: { requestTimeoutMs: 700 } });
     ts.engine.hangStart = true;
