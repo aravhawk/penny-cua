@@ -42,6 +42,15 @@ describe("empty environment variables mean unset", () => {
     expect(loaded.location).toBe(join(dir, "config.json"));
   });
 
+  it("preserves whitespace in nonblank environment paths", () => {
+    const file = join(dir, "config.json ");
+    writeFileSync(file, "{}");
+    process.env["PENNY_CUA_HOME"] = " state ";
+    process.env["PENNY_CUA_CONFIG"] = file;
+    expect(pennyHome()).toBe(" state ");
+    expect(loadConfig().file).toBe(file);
+  });
+
   it("still requires a non-empty PENNY_CUA_CONFIG to exist", () => {
     process.env["PENNY_CUA_CONFIG"] = join(dir, "missing.json");
     expect(() => loadConfig({ home: dir })).toThrow(/missing\.json does not exist/);

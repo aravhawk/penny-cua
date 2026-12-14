@@ -4,7 +4,8 @@ import { join } from "node:path";
 /** Root of all penny-cua state: config, vault, tasks, profiles, auth, logs. */
 export function pennyHome(override?: string): string {
   // An empty PENNY_CUA_HOME means unset; used as-is it would put the state (and config) in the current directory.
-  return override ?? (process.env["PENNY_CUA_HOME"]?.trim() || undefined) ?? join(homedir(), ".penny-cua");
+  const home = process.env["PENNY_CUA_HOME"];
+  return override ?? (home?.trim() ? home : join(homedir(), ".penny-cua"));
 }
 
 export function paths(home: string) {
