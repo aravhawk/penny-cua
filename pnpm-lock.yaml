@@ -63,7 +63,7 @@ importers:
     optionalDependencies:
       agent-desktop:
         specifier: ^1.3.1
-        version: 1.4.0
+        version: 1.4.1
 
 packages:
 
@@ -607,8 +607,8 @@ packages:
     engines: {node: '>=22.0.0'}
     hasBin: true
 
-  agent-desktop@1.4.0:
-    resolution: {integrity: sha512-Etg1Djy8Ii+oSebkFtuGPi4IQpgpuI/KJYffl/un4pMJVo79NqEZ+wIzYudQGHyzUjLfzkSUbl/LSnbQpmYKlg==}
+  agent-desktop@1.4.1:
+    resolution: {integrity: sha512-LgqsrBxJlaSb7cFoBL1O5zKJLeCCUJ9h7geFGKCAAAlSKINBwvHy41aZGlTLJiKB2D9igg1T3PbbKt/TPa7Yaw==}
     engines: {node: '>=18'}
     cpu: [arm64, x64]
     os: [darwin, win32, linux]
@@ -2017,7 +2017,7 @@ snapshots:
       '@agent-browser/cli-linux-x64-musl': 0.45.0
       '@agent-browser/cli-win32-x64-msvc': 0.45.0
 
-  agent-desktop@1.4.0:
+  agent-desktop@1.4.1:
     optional: true
 
   ajv-formats@3.0.1:
