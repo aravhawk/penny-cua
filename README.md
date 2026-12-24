@@ -18,7 +18,7 @@ Chromium through [agent-browser](https://github.com/vercel-labs/agent-browser), 
 
 ## Quickstart
 
-Needs Node 22+, Chromium or Chrome, and an ACP agent. This uses [Command Code](https://commandcode.ai). Install it from npm, or from source with pnpm (`corepack enable` provides it).
+Needs Node 26+, Chromium or Chrome, and an ACP agent. This uses [Command Code](https://commandcode.ai). Install it from npm, or from source with [pnpm](https://pnpm.io/installation).
 
 ```bash
 npm i -g penny-cua

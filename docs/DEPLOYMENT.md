@@ -5,7 +5,7 @@
 ```bash
 sudo apt install -y chromium
 npm i -g penny-cua
-# or from source (corepack enable provides pnpm):
+# or from source (install pnpm first):
 #   git clone https://github.com/aravhawk/penny-cua && cd penny-cua
 #   pnpm install --frozen-lockfile && pnpm build && pnpm link --global
 npm i -g command-code && cmd login

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { configSchema } from "../config/schema.js";
 import { paths } from "../config/paths.js";
 import { makeFakeLink, type FakeLink } from "../../tests/helpers/link.js";
@@ -12,6 +12,14 @@ import { dirname, join } from "node:path";
 describe("doctor", () => {
   it("runtime check passes on supported Node", () => {
     expect(checkRuntime().find((c) => c.id === "node")?.status).toBe("pass");
+  });
+  it("rejects Node 25 and recommends Node 26", () => {
+    vi.stubGlobal("process", { ...process, versions: { ...process.versions, node: "25.0.0" } });
+    try {
+      expect(checkRuntime().find((c) => c.id === "node")).toMatchObject({ status: "fail", fix: expect.stringContaining("Node 26+") });
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
   it("fails when the agent binary is missing", () => {
     const res = checkAgent(configSchema.parse({}), () => ({ command: "definitely-not-a-real-binary", args: ["acp"] }));

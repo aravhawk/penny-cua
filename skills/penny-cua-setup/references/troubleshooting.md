@@ -4,7 +4,7 @@
 
 | id | Problem | Fix |
 | --- | --- | --- |
-| `node` | Node older than 22 | Install Node 22 or later. |
+| `node` | Node older than 26 | Install Node 26 or later. |
 | `os` | Windows | Use WSL2, Linux or macOS. |
 | `memory` | Under 4 GB RAM | Keep `limits.maxConcurrent` at 1, and enable zram on a Pi. |
 | `agent-browser` | Not found | `npm i -g agent-browser`, or reinstall penny-cua. |
@@ -25,7 +25,7 @@
 | `vault-service` | The service cannot open the vault (passphrase with no `service.env`, or a keychain the service cannot reach) | Re-run `penny-cua setup`, put `PENNY_CUA_VAULT_PASSPHRASE` in `~/.penny-cua/service.env` (mode 600), or `penny-cua vault passwd --method keyfile`. Then `penny-cua service restart`. |
 | `payments` | link-cli missing, or Link not signed in | `penny-cua payments setup` |
 | `payments-country` | Link account outside the US or Canada | Link agent payments are unavailable for that account. |
-| `update-pnpm` | From-source install without pnpm | `corepack enable` |
+| `update-pnpm` | From-source install without pnpm | [Install pnpm](https://pnpm.io/installation) |
 | `update-pending` | A new version keeps failing to start | `penny-cua update --rollback` |
 
 These checks are informational: `platform`, `home`, `model`, `vision`, `escalation`, `server`, `cloudflared`, `notifiers`, `captcha`, `email` and `updates`.

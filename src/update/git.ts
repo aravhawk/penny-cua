@@ -7,7 +7,7 @@ import { UpdateError, type Installer, type PreparedUpdate, type Run, type Update
 const BUILD_DIRS = ["dist", "node_modules"];
 const FETCH_MS = 60_000;
 const BUILD_MS = 15 * 60_000;
-const PNPM_MISSING = 'pnpm is required to update a from-source install, and it was not found. Run "corepack enable" (it ships with Node), or "npm i -g pnpm", then update again.';
+const PNPM_MISSING = 'pnpm is required to update a from-source install, and it was not found. Install pnpm (https://pnpm.io/installation) or run "corepack enable" if Corepack is installed, then update again.';
 
 interface GitOptions {
   root: string;
