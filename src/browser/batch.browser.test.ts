@@ -42,7 +42,7 @@ interface Tally {
 }
 
 const ref = (text: string, role: string, name: string): string => {
-  const match = new RegExp(`- ${role} "${name}[^"]*"[^\\n]*?ref=(e\\d+)`).exec(text);
+  const match = new RegExp(`- ${role} " ?${name}[^"]*"[^\\n]*?ref=(e\\d+)`).exec(text);
   if (!match?.[1]) throw new Error(`no ${role} "${name}" in:\n${text}`);
   return "@" + match[1];
 };

@@ -102,8 +102,8 @@ const CONTINUE_PROMPT =
 /** On this many turns in a row without a tool call, retry at a higher reasoning effort (when escalation applies to the agent). */
 const ESCALATE_IDLE_TURNS = 2;
 
-/** What agents print when their plan's usage or rate limit stops them (Claude Code, Command Code, Codex, Gemini CLI). */
-const USAGE_LIMIT = /\b(?:usage|rate|session|weekly|daily|hourly|5-hour)[ -]limits?\b|\blimit (?:reached|exceeded|hit)\b|\bquota (?:exceeded|reached)\b|\bout of (?:credits|tokens)\b|\binsufficient (?:credits|balance|quota)\b/i;
+/** What agents print when their plan's usage or rate limit stops them (Claude Code, Command Code, Codex, fx on Vercel Token Pass). */
+const USAGE_LIMIT = /\b(?:usage|rate|session|weekly|daily|hourly|5-hour)[ -]limits?\b|\bcredits are used up\b|\blimit (?:reached|exceeded|hit)\b|\bquota (?:exceeded|reached)\b|\bout of (?:credits|tokens)\b|\binsufficient (?:credits|balance|quota)\b/i;
 
 /** The message when `text` is a short usage-limit notice rather than a task result. */
 export function usageLimitNotice(text: string): string | undefined {

@@ -1,5 +1,5 @@
 import type { Command } from "commander";
-import { AGENT_PRESETS, describeWindow, isPeak, nextOffPeak, resolveAgentConfig } from "../../engine/index.js";
+import { agentNames, describeWindow, isPeak, nextOffPeak, resolveAgentConfig } from "../../engine/index.js";
 import type { LoadedConfig } from "../../config/load.js";
 
 export function register(program: Command, load: () => LoadedConfig): void {
@@ -8,8 +8,7 @@ export function register(program: Command, load: () => LoadedConfig): void {
     .description("List the ACP agents penny-cua can drive (built-in presets plus your config)")
     .action(() => {
       const { config } = load();
-      const names = [...new Set([...Object.keys(AGENT_PRESETS), ...Object.keys(config.agents)])].sort();
-      for (const name of names) {
+      for (const name of agentNames(config)) {
         const a = resolveAgentConfig(config, name);
         const marker = name === config.defaultAgent ? "*" : " ";
         console.log(`${marker} ${name.padEnd(14)} ${a.command} ${a.args.join(" ")}${a.model ? `  (model: ${a.model})` : ""}`);

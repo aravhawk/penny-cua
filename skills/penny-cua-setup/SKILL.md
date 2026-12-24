@@ -24,7 +24,7 @@ penny-cua setup                # interactive wizard, needs a TTY
 
 - Chromium or Chrome must be installed. On Raspberry Pi OS or arm64 Linux, run `sudo apt install chromium` (Google ships no arm64 Linux Chrome). On macOS, Chrome in `/Applications` is found automatically. Otherwise set `browser.executablePath`.
 - From source: `git clone https://github.com/aravhawk/penny-cua && cd penny-cua && pnpm install --frozen-lockfile && pnpm build && pnpm link --global`.
-- Other agents have presets: `opencode`, `gemini-cli`, `claude-code` and `codex`. Pick one with `penny-cua setup --agent <name>`. `penny-cua agents` lists them.
+- Other agents have presets: `fx` (Vercel's fx with DeepSeek V4.1 Flash on Token Pass; log in with `fx login vercel`), `opencode`, `codex` and `claude-code`. Pick one with `penny-cua setup --agent <name>`. `penny-cua agents` lists them.
 
 ## The setup wizard
 

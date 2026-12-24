@@ -25,8 +25,8 @@ describe("resolveAgentConfig", () => {
   });
 
   it("ships every documented preset", () => {
-    expect(Object.keys(AGENT_PRESETS).sort()).toEqual(["claude-code", "codex", "command-code", "gemini-cli", "opencode"]);
-    expect(AGENT_PRESETS["gemini-cli"]?.args).toEqual(["--acp"]);
+    expect(Object.keys(AGENT_PRESETS)).toEqual(["command-code", "fx", "opencode", "codex", "claude-code"]);
+    expect(AGENT_PRESETS["fx"]).toMatchObject({ command: "fx", args: ["--context-limit", "mcp_selected_schema_bytes=262144", "acp", "--provider", "gateway", "--permission-mode", "ask"], model: "deepseek/deepseek-v4.1-flash" });
     expect(AGENT_PRESETS["claude-code"]?.args).toContain("@agentclientprotocol/claude-agent-acp");
     expect(AGENT_PRESETS["codex"]?.args).toContain("@agentclientprotocol/codex-acp");
   });

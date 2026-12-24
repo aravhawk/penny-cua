@@ -96,6 +96,8 @@ describe("engine happy path", () => {
   it("tells usage-limit notices apart from ordinary answers", () => {
     expect(usageLimitNotice("You've hit your session limit · resets 3pm")).toBeDefined();
     expect(usageLimitNotice("Rate limit exceeded. Try again later.")).toBeDefined();
+    expect(usageLimitNotice("Your Vercel Token Pass 5-hour limit is used up. Resets at 14:00 UTC.")).toBeDefined();
+    expect(usageLimitNotice("Your Vercel Token Pass credits are used up until your next billing cycle.")).toBeDefined();
     expect(usageLimitNotice("The heading is Example.")).toBeUndefined();
     expect(usageLimitNotice(`${"long report about rate limits ".repeat(40)}`)).toBeUndefined();
   });

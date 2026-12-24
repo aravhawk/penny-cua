@@ -17,7 +17,7 @@ export function register(program: Command, load: () => LoadedConfig): void {
       const { config, paths, file, issues } = loaded;
       const results = await runDoctor({ config, paths, configFile: file, ...(issues ? { configIssues: issues } : {}), probeAgent: o.probe, serviceStatus: () => serviceStatus(serviceContext(loaded)) }, (name) => {
         const agent = resolveAgentConfig(config, name);
-        return { command: agent.command, args: agent.args, env: buildAgentEnv(agent.env) };
+        return { command: agent.command, args: agent.args, model: agent.model, env: buildAgentEnv(agent.env) };
       });
       console.log(o.json ? JSON.stringify(results, null, 2) : formatDoctor(results));
       if (results.some((r) => r.status === "fail")) process.exitCode = 1;

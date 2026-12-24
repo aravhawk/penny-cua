@@ -4,10 +4,10 @@
   "defaultAgent": "command-code",
   "agents": {
     "command-code": { "model": "deepseek/deepseek-v4.1-flash" },
+    "fx": { "model": "deepseek/deepseek-v4.1-flash" },
     "opencode": { "command": "opencode", "args": ["acp"] },
-    "gemini-cli": { "command": "gemini", "args": ["--acp"] },
-    "claude-code": { "command": "npx", "args": ["-y", "@agentclientprotocol/claude-agent-acp"] },
     "codex": { "command": "npx", "args": ["-y", "@agentclientprotocol/codex-acp"] },
+    "claude-code": { "command": "npx", "args": ["-y", "@agentclientprotocol/claude-agent-acp"] },
     "my-agent": { "command": "/opt/my-agent/bin/agent", "args": ["--acp"], "env": { "MY_AGENT_MODEL": "small" }, "modelSelect": "env:MY_AGENT_MODEL" }
   }
 }

@@ -1,5 +1,5 @@
 export { createEngine, type PennyEngine } from "./engine.js";
-export { AGENT_PRESETS, resolveAgentConfig } from "./acp/presets.js";
+export { AGENT_PRESETS, agentNames, resolveAgentConfig } from "./acp/presets.js";
 export { isPeak, nextOffPeak, describeWindow } from "./schedule.js";
 export { Scheduler } from "./cron.js";
 export { createNotifiers } from "./notifiers/index.js";

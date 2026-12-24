@@ -9,10 +9,12 @@ penny-cua drives any agent that speaks [ACP](https://agentclientprotocol.com) ov
 | Name | Launches | Notes |
 | --- | --- | --- |
 | `command-code` (default) | `cmd acp` | Log in once with `cmd login`. Default model `deepseek/deepseek-v4.1-flash`. Verified against Command Code 1.93: handshake, session setup, model switching. |
+| `fx` | `fx --context-limit mcp_selected_schema_bytes=262144 acp --provider gateway --permission-mode ask` | Vercel's fx on AI Gateway. Log in once with `fx login vercel`. Default model `deepseek/deepseek-v4.1-flash`, billed to [Token Pass](#vercel-token-pass). Verified against fx 0.0.21: handshake, model selection, a browser task. |
 | `opencode` | `opencode acp` | From OpenCode's docs; not exercised. |
-| `gemini-cli` | `gemini --acp` | Flag verified in gemini-cli 0.71. |
-| `claude-code` | `npx -y @agentclientprotocol/claude-agent-acp` | ACP adapter for Claude Code. |
 | `codex` | `npx -y @agentclientprotocol/codex-acp` | ACP adapter for Codex. |
+| `claude-code` | `npx -y @agentclientprotocol/claude-agent-acp` | ACP adapter for Claude Code. |
+
+Gemini CLI no longer has a preset. It still speaks ACP, so `{"agents": {"gemini-cli": {"command": "gemini", "args": ["--acp"], "modelSelect": "arg:--model"}}}` runs it.
 
 Anything else needs only a command:
 
@@ -65,3 +67,16 @@ The windows are configurable (`peakWindowsUtc`) for other providers.
 ## Command Code Go
 
 The cheapest setup I know is Command Code's Go plan with DeepSeek V4.1 Flash. When this was written the plan was $1 a month plus payment fees and included about $10 of usage credit, and Flash cost about $0.15 input and $0.60 output per million tokens off-peak ($0.30 and $1.20 at peak). Check [commandcode.ai/pricing](https://commandcode.ai/pricing) for current terms. This is not sponsored and has no affiliation with Command Code.
+
+## Vercel Token Pass
+
+The `fx` preset runs [Vercel's fx](https://github.com/vercel-labs/fx) against AI Gateway with DeepSeek V4.1 Flash, one of [Token Pass](https://vercel.com/docs/ai-gateway/token-pass)'s featured models. When this was written Token Pass was $5 a month per team for an allowance worth $50 of DeepSeek V4.1 Flash at its off-peak list price ($100 measured at DeepSeek's on-peak rates), capped at 20% of the allowance per 5-hour window. Token Pass Plus ($20) doubles that and drops the window. Token Pass bills DeepSeek at the off-peak rate around the clock, so off-peak scheduling saves nothing on this agent.
+
+* **Login**: `fx login vercel` with an account on the team that has Token Pass. penny-cua starts agents with a minimal environment, so an `AI_GATEWAY_API_KEY` exported from your shell (what `vercel ai-gateway setup --agent fx` does) does not reach fx. Use the Vercel login.
+* **Model**: `deepseek/deepseek-v4.1-flash` follows the latest snapshot (1214 when this was written). Pin `deepseek/deepseek-v4.1-flash-1214` or `-1017` with `agents.fx.model`. fx sends its own session titles and vision fallback to `zai/glm-5.3-flash`, also a featured model.
+* **Permissions**: the preset starts fx in `ask` mode, so its permission requests go to penny-cua's `permissions` policy. fx's default `auto` mode would send every MCP tool call, which means every browser step, to a review model first. The preset also raises fx's limit on always-loaded MCP tool schemas from 64 KiB to 256 KiB so that all of penny-cua's tools are offered from the start.
+* **Cost**: `usage` is estimated at the list price ($0.15 input, $0.003 cached, $0.60 output per million tokens). That is what a task draws from the allowance and what it costs once the allowance falls back to AI Gateway credits, not what you pay for the subscription.
+* **Limits**: when the 5-hour window or the month runs out, a standard credential falls back to paid AI Gateway credits. A Token Pass-scoped key fails instead with "Your Vercel Token Pass 5-hour limit is used up" or "credits are used up", and the task fails as a usage-limit stop.
+* Escalation runs only while `escalation.agent` (default `command-code`) drives the task. Set it to `fx` to escalate fx tasks. `vision.agent` matters only when `vision.model` is set.
+
+Check [Vercel's Token Pass docs](https://vercel.com/docs/ai-gateway/token-pass) for current terms. This is not sponsored either.
