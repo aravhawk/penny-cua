@@ -7,7 +7,7 @@ ACP agent and returns a structured result.
  calling agent ──MCP (HTTP / stdio)──▶ server/ ──▶ engine/ ◀── CLI · webhooks · cron
                                                       │ one ACP session per task
                                                       ▼
-                          ACP agent (cmd acp, opencode acp, gemini --acp, ...)
+                          ACP agent (cmd acp, fx acp, opencode acp, ...)
                                       │  session/new { mcpServers }
               ┌───────────────────────┼─────────────────────────┐
               ▼                       ▼                         ▼

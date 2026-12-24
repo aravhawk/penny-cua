@@ -114,7 +114,7 @@ Everything is optional. A typical `~/.penny-cua/config.json`:
 }
 ```
 
-Another agent is a `command` away (`opencode`, `gemini-cli`, `claude-code` and `codex` have presets). Every option is in [docs/CONFIGURATION.md](docs/CONFIGURATION.md); agents, cost
+Another agent is a `command` away (`fx`, `opencode`, `codex` and `claude-code` have presets; `fx` runs DeepSeek V4.1 Flash on Vercel Token Pass). Every option is in [docs/CONFIGURATION.md](docs/CONFIGURATION.md); agents, cost
 caps and off-peak scheduling are in [docs/AGENTS.md](docs/AGENTS.md).
 
 ## Cost

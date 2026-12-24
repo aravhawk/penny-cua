@@ -6,7 +6,7 @@ import type { Command } from "commander";
 import { ensureDirs, formatIssue, loadConfigLenient, saveConfigText, saveConfigValue, setConfigAside, type ConfigIssue, type LoadedConfig } from "../../config/load.js";
 import { parseWebUrl } from "../../config/url.js";
 import { checkAgent, checkBrowser, checkRuntime, probeAgent, type CheckResult } from "../../doctor/checks.js";
-import { AGENT_PRESETS, resolveAgentConfig } from "../../engine/acp/presets.js";
+import { agentNames as listAgents, resolveAgentConfig } from "../../engine/acp/presets.js";
 import { buildAgentEnv } from "../../engine/acp/env.js";
 import { installService, serviceStatus, type InstallResult } from "../../service/manager.js";
 import { TokenStore, parseScopes } from "../../server/auth/tokens.js";
@@ -397,7 +397,7 @@ export function register(program: Command, load: () => LoadedConfig): void {
     .action(async (o: { yes?: boolean; agent?: string; port?: string }) => {
       const loaded = load();
       const { config, paths, location } = loaded;
-      const agentNames = [...new Set([...Object.keys(AGENT_PRESETS), ...Object.keys(config.agents)])];
+      const agentNames = listAgents(config);
       if (o.agent && !agentNames.includes(o.agent)) {
         console.error(`penny-cua: unknown agent "${o.agent}". Choose one of: ${agentNames.join(", ")}`);
         process.exitCode = 2;

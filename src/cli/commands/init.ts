@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import type { Command } from "commander";
 import { ensureDirs, writeConfigFile, type LoadedConfig } from "../../config/load.js";
 import type { ConfigInput } from "../../config/schema.js";
-import { AGENT_PRESETS } from "../../engine/acp/presets.js";
+import { agentNames } from "../../engine/acp/presets.js";
 
 export function register(program: Command, load: () => LoadedConfig): void {
   program
@@ -13,7 +13,7 @@ export function register(program: Command, load: () => LoadedConfig): void {
     .option("--force", "overwrite an existing config")
     .action((o: { agent: string; headless?: boolean; force?: boolean }) => {
       const { config, paths, location } = load();
-      const known = [...new Set([...Object.keys(AGENT_PRESETS), ...Object.keys(config.agents)])];
+      const known = agentNames(config);
       if (!known.includes(o.agent)) {
         console.error(`penny-cua: unknown agent "${o.agent}". Choose one of: ${known.join(", ")}`);
         process.exitCode = 2;

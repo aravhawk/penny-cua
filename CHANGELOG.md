@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.2.0
+
+- New `fx` agent preset: [Vercel's fx](https://github.com/vercel-labs/fx) on AI Gateway with `deepseek/deepseek-v4.1-flash`, billed to [Vercel Token Pass](https://vercel.com/docs/ai-gateway/token-pass). Log in with `fx login vercel`. It starts fx in `ask` mode so penny-cua's permission policy answers its requests, and raises fx's limit on always-loaded MCP schemas so every penny-cua tool is offered up front. Cost is estimated at Token Pass's list price. Verified against fx 0.0.21. See docs/AGENTS.md.
+- The `gemini-cli` preset is removed. A config that names it needs `"agents": {"gemini-cli": {"command": "gemini", "args": ["--acp"], "modelSelect": "arg:--model"}}`.
+- Presets are listed in the order `command-code`, `fx`, `opencode`, `codex`, `claude-code` by `penny-cua agents`, `setup` and `init`.
+- Token Pass's "credits are used up" message now fails a task as a usage-limit stop.
+- `penny-cua doctor` shows the pinned model (it always said "the agent's own default"), and its escalation line says when escalation is off because `escalation.agent` names another agent.
+
 ## 1.1.1
 
 Fixes from a Kiro run against command-code / deepseek-v4.1-flash:

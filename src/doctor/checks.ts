@@ -133,13 +133,20 @@ export function checkAgent(config: Config, resolve: (name: string) => { command:
   const name = config.defaultAgent;
   const agent = resolve(name);
   const hasCmd = agent.command === "npx" || spawnSync("which", [agent.command], { encoding: "utf8" }).status === 0;
-  if (!hasCmd) return [fail("agent", `ACP agent (${name})`, `"${agent.command}" not found on PATH`, name === "command-code" ? "npm i -g command-code && cmd login" : "Install the agent CLI or change defaultAgent / agents.<name>.command in config.")];
-  const results = [ok("agent", `ACP agent (${name})`, `${agent.command} ${agent.args.join(" ")}`.trim()), ok("model", "Model", agent.model ? `${agent.model} (pinned: a task fails rather than run on another model${/deepseek-v4\.1-flash/.test(agent.model) ? "; command-code serves its latest DeepSeek V4.1 Flash build, expected to be the 1017 one but not verified" : ""})` : "the agent's own default")];
-  if (name !== "command-code") return results;
+  if (!hasCmd) return [fail("agent", `ACP agent (${name})`, `"${agent.command}" not found on PATH`, name === "command-code" ? "npm i -g command-code && cmd login" : name === "fx" ? "curl -fsSL https://fx.sh/setup.sh | bash && fx login vercel (it installs to ~/.local/bin, which must be on the service's PATH)" : "Install the agent CLI or change defaultAgent / agents.<name>.command in config.")];
+  const results = [ok("agent", `ACP agent (${name})`, `${agent.command} ${agent.args.join(" ")}`.trim()), ok("model", "Model", agent.model ? `${agent.model} (pinned: a task fails rather than run on another model${name === "command-code" && /deepseek-v4\.1-flash/.test(agent.model) ? "; command-code serves its latest DeepSeek V4.1 Flash build, expected to be the 1017 one but not verified" : ""})` : "the agent's own default")];
   const { vision, escalation } = config;
   results.push(
     info("vision", "Vision", vision.enabled && vision.maxCalls > 0 ? `${vision.model ? `${vision.model} in its own session` : `the agent's own model (${agent.model ?? "its default"})`}, a ${vision.lowPx}px annotated screenshot, at most ${vision.maxCalls} per task, only on rule triggers` : "off"),
-    info("escalation", "Escalation", escalation.enabled && escalation.maxPerTask > 0 ? `${escalation.model ?? agent.model ?? "the agent's own model"} at ${escalation.effort} effort for ${escalation.steps} steps when stuck, at most ${escalation.maxPerTask} times` : "off"),
+    info(
+      "escalation",
+      "Escalation",
+      !escalation.enabled || escalation.maxPerTask === 0
+        ? "off"
+        : escalation.agent !== name
+          ? `off for ${name} (escalation.agent is ${escalation.agent})`
+          : `${escalation.model ?? agent.model ?? "the agent's own model"} at ${escalation.effort} effort for ${escalation.steps} steps when stuck, at most ${escalation.maxPerTask} times`,
+    ),
   );
   return results;
 }
@@ -312,7 +319,7 @@ export function checkUpdates(config: Config, paths: Paths, pnpmFound: () => bool
   return results;
 }
 
-export async function runDoctor(ctx: DoctorContext, resolveAgent: (name: string) => { command: string; args: string[]; env?: Record<string, string> }): Promise<CheckResult[]> {
+export async function runDoctor(ctx: DoctorContext, resolveAgent: (name: string) => { command: string; args: string[]; model?: string; env?: Record<string, string> }): Promise<CheckResult[]> {
   let status: Promise<ServiceStatus> | undefined;
   const read = ctx.serviceStatus ? async () => (status ??= ctx.serviceStatus!()) : undefined;
   const installed = (await read?.().then((s) => s.installed, () => false)) ?? false;
