@@ -66,7 +66,7 @@ function raspberryPiModel(): string | undefined {
 export function checkRuntime(): CheckResult[] {
   const results: CheckResult[] = [];
   const major = Number(process.versions.node.split(".")[0]);
-  results.push(major >= 22 ? ok("node", "Node.js", `v${process.versions.node}`) : fail("node", "Node.js", `v${process.versions.node} (need >= 22)`, "Install Node 22+ (https://nodejs.org or nvm)."));
+  results.push(major >= 26 ? ok("node", "Node.js", `v${process.versions.node}`) : fail("node", "Node.js", `v${process.versions.node} (need >= 26)`, "Install Node 26+ (https://nodejs.org or nvm)."));
   const pi = raspberryPiModel();
   const memGb = (totalmem() / 1024 ** 3).toFixed(1);
   results.push(info("platform", "Platform", `${platform()} ${arch()}, ${memGb} GB RAM${pi ? `, ${pi}` : ""}`));
@@ -307,7 +307,7 @@ export function checkUpdates(config: Config, paths: Paths, pnpmFound: () => bool
   const state = readUpdateState(paths.home);
   const mode = !config.autoUpdate ? "automatic updates off" : config.update.pin ? `pinned to ${config.update.pin}` : `automatic updates, ${config.update.channel} channel`;
   const results = [info("updates", "Updates", `${install.version} (${install.kind} install, ${mode})${state.lastCheck ? `; last check: ${state.lastCheck.message}` : ""}`)];
-  if (install.kind === "git" && !pnpmFound()) results.push(warn("update-pnpm", "Updates", "this is a from-source install and pnpm was not found, which source updates need", "corepack enable"));
+  if (install.kind === "git" && !pnpmFound()) results.push(warn("update-pnpm", "Updates", "this is a from-source install and pnpm was not found, which source updates need", "Install pnpm (https://pnpm.io/installation) or run corepack enable if Corepack is installed."));
   if (state.pending) results.push(warn("update-pending", "Update", `${state.pending.record.to} was installed and has not yet run for a minute without failing (start ${state.pending.attempts})`, "penny-cua update --rollback if it keeps failing"));
   return results;
 }

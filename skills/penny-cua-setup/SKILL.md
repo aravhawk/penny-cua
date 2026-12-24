@@ -16,7 +16,7 @@ penny-cua is a daemon on the user's machine (Linux, macOS or a Raspberry Pi 5; n
 ## Install
 
 ```bash
-node --version                 # needs 22 or later
+node --version                 # needs 26 or later
 npm i -g penny-cua
 npm i -g command-code && cmd login     # the default ACP agent (Command Code); cmd login is interactive
 penny-cua setup                # interactive wizard, needs a TTY
