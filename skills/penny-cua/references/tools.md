@@ -19,7 +19,7 @@ Starts a task and returns the task view. Without `wait` it returns at once with 
 | `profile` | `[A-Za-z0-9._-]{1,64}` | Persistent browser profile (cookies, logins). Default `default`. |
 | `maxSteps` | int 1-1000 | Tool-call cap. Default `limits.maxSteps` (80). |
 | `timeoutSec` | int 10-86400 | Wall-clock cap, not counting time waiting for a human. Default `limits.timeoutSec` (1200). |
-| `budgetUsd` | number > 0, at most 1000 | Ends with `budget_exceeded` when reached. Default `limits.budgetUsd` (none). |
+| `budgetUsd` | number > 0, at most 1000 | Ends with `budget_exceeded` when reported or estimated spend reaches the cap. Default `limits.budgetUsd` (none). |
 | `outputSchema` | JSON Schema object | `result.data` should match it. `finish_task` rejects a non-matching `success` a few times, then accepts it with a warning. |
 | `callbackUrl` | URL | Webhook for `task.finished` and `task.waiting_input`. |
 | `headless` | boolean | Overrides `browser.headless`. |
@@ -99,26 +99,24 @@ Every vault tool returns previews (id, kind, label, site, field names, masked hi
 
 ## Task view
 
-Every task tool returns this shape:
+A paused task from `start_task`, `get_task` or `wait_task` can look like this.
 
 ```json
 {
-  "needs_answer": { "question_id": "q_8f2", "kind": "code", "prompt": "GitHub texted a 6-digit code to the number ending 42. What is it?", "expires_at": "2026-11-30T06:00:00.000Z" },
+  "needs_answer": { "question_id": "q_8f2", "kind": "code", "prompt": "GitHub texted a 6-digit code to the number ending 42. What is it?", "expires_at": "2030-01-01T00:00:00.000Z" },
   "id": "task_k3j9x0a1b2c3",
   "status": "waiting_input",
   "next": "A human decision is needed: call answer_question with this question_id.",
-  "result": { "outcome": "success", "summary": "...", "data": {}, "artifactIds": [] },
-  "error": "...",
   "last_activity": "...",
   "usage": { "steps": 12, "turns": 7, "actions": 15, "models": {}, "vision_calls": 0, "escalations": 0, "cost_usd": 0.0042, "cost_source": "agent", "total_tokens": 240000 },
   "agent": "command-code",
-  "created_at": "...", "started_at": "...", "finished_at": "...", "not_before": "..."
+  "created_at": "...", "started_at": "..."
 }
 ```
 
 - `needs_answer` appears only while a question is open. A `payment` question also has `payment` (`amount`, `currency`, `merchant`, `url`, `approvalUrl`), and a question may have `screenshot_artifact_id`.
 - `result` appears once the task has ended. `error` appears on non-success terminal states.
-- `cost_source` is `agent` (reported by the agent), `estimated` (from token pricing) or `unknown`.
+- `cost_source` is `agent` (reported by the agent), `estimated` (from token pricing) or `unknown` (unmetered, even if `cost_usd` is zero).
 
 ## Statuses
 

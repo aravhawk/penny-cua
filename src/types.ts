@@ -138,7 +138,7 @@ export interface Question {
 }
 
 export interface Answer {
-  /** For code/text: the text. For choice: the chosen option. For approval/payment: "approved" | "denied" | "done" | "cannot". */
+  /** For code/text: the text. For choice: the chosen option. Approval accepts "done" or "cannot". Both approval and payment accept "approved" or "denied". */
   value: string;
   /** Who answered (client id, "telegram:<user>", "cli", ...). */
   by?: string;
