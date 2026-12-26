@@ -94,6 +94,29 @@ function context(platform: NodeJS.Platform, reply: (call: string) => { code?: nu
 
 const unitFile = (): string => join(home, ".config", "systemd", "user", "penny-cua.service");
 
+describe("service uninstall", () => {
+  it.each(["linux", "darwin"] as const)("keeps the %s service definition when stopping fails", async (platform) => {
+    const { unitFile } = await installService(context(platform));
+    const ctx = context(platform, () => ({ code: 1, stderr: "permission denied" }));
+    await expect(uninstallService(ctx)).rejects.toThrow(/permission denied/);
+    expect(existsSync(unitFile)).toBe(true);
+  });
+
+  it("reports a failed systemd reload after removing the unit", async () => {
+    await installService(context("linux"));
+    const ctx = context("linux", (call) => call.endsWith("daemon-reload") ? { code: 1, stderr: "bus disconnected" } : {});
+    await expect(uninstallService(ctx)).rejects.toThrow(/bus disconnected/);
+    expect(existsSync(unitFile())).toBe(false);
+  });
+
+  it("removes an already unloaded launch agent", async () => {
+    const { unitFile } = await installService(context("darwin"));
+    const ctx = context("darwin", () => ({ code: 3, stderr: "Boot-out failed: 3: No such process" }));
+    expect(await uninstallService(ctx)).toEqual({ removed: true });
+    expect(existsSync(unitFile)).toBe(false);
+  });
+});
+
 describe("linux service", () => {
   const active = (call: string) => {
     if (call.includes("show penny-cua")) return { stdout: "ActiveState=active\nSubState=running\nMainPID=4242\nUnitFileState=enabled\nNRestarts=0\n" };
