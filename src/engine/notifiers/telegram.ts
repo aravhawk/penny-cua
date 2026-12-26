@@ -17,7 +17,7 @@ interface Pending {
   taskId: string;
   questionId: string;
   question: Pick<Question, "kind" | "options">;
-  messageId?: number;
+  messageIds: number[];
   expiresAt: number;
 }
 
@@ -47,7 +47,7 @@ export class TelegramNotifier implements Notifier {
   private abort: AbortController | undefined;
   private loop: Promise<void> | undefined;
   private readonly pending = new Map<string, Pending>();
-  private readonly byMessage = new Map<number, string>();
+  private readonly byMessage = new Map<number, Pending>();
   private readonly callbacks = new Map<string, CallbackTarget>();
 
   constructor(
@@ -58,6 +58,9 @@ export class TelegramNotifier implements Notifier {
   async notifyQuestion(task: Task, question: Question): Promise<void> {
     try {
       this.prune();
+      // Completion can race sendMessage. Register first so a late response cannot reopen the question.
+      const pending: Pending = { taskId: task.id, questionId: question.id, question, messageIds: [], expiresAt: Date.parse(question.expiresAt) };
+      this.pending.set(question.id, pending);
       const buttons = buttonsFor(question);
       const text = escapeHtml(truncate([...questionLines(task, question), "", instructionFor(question.kind, question.options)].join("\n"), MESSAGE_LIMIT));
       const keyboard = buttons?.map((b) => {
@@ -72,14 +75,15 @@ export class TelegramNotifier implements Notifier {
         link_preview_options: { is_disabled: true },
         ...(keyboard ? { reply_markup: { inline_keyboard: keyboard } } : {}),
       });
-      this.pending.set(question.id, { taskId: task.id, questionId: question.id, question, messageId: sent.message_id, expiresAt: Date.parse(question.expiresAt) });
-      this.byMessage.set(sent.message_id, question.id);
+      this.trackMessage(pending, sent.message_id);
     } catch (err) {
+      this.finish(question.id);
       this.deps.logger.warn("telegram notifyQuestion failed", { error: errorMessage(err) });
     }
   }
 
   async notifyDone(task: Task): Promise<void> {
+    for (const [id, pending] of this.pending) if (pending.taskId === task.id) this.finish(id);
     try {
       await this.api("sendMessage", { chat_id: this.cfg.chatId, text: escapeHtml(truncate(doneLines(task).join("\n"), MESSAGE_LIMIT)), parse_mode: "HTML", link_preview_options: { is_disabled: true } });
     } catch (err) {
@@ -150,15 +154,15 @@ export class TelegramNotifier implements Notifier {
     const msg = update.message;
     if (!msg?.text || !this.authorized(msg.chat.id, msg.from?.id)) return;
     const replyTo = msg.reply_to_message?.message_id;
-    let pending = replyTo !== undefined ? this.pending.get(this.byMessage.get(replyTo) ?? "") : undefined;
-    if (!pending && replyTo === undefined) {
-      const open = [...this.pending.values()];
+    let pending = replyTo !== undefined ? this.byMessage.get(replyTo) : undefined;
+    if (replyTo === undefined) {
+      const open = [...this.pending.values()].filter((p) => p.messageIds.length > 0);
       if (open.length === 1) pending = open[0];
     }
     if (!pending) return;
     const value = parseTextAnswer(pending.question, msg.text);
     if (value === undefined) {
-      await this.api("sendMessage", { chat_id: this.cfg.chatId, text: escapeHtml(instructionFor(pending.question.kind, pending.question.options)), parse_mode: "HTML", reply_to_message_id: msg.message_id }).catch(() => undefined);
+      await this.retryPrompt(pending, msg.message_id, instructionFor(pending.question.kind, pending.question.options));
       return;
     }
     try {
@@ -166,14 +170,25 @@ export class TelegramNotifier implements Notifier {
       this.finish(pending.questionId);
       if (pending.question.kind === "code") await this.api("deleteMessage", { chat_id: this.cfg.chatId, message_id: msg.message_id }).catch(() => undefined);
     } catch (err) {
-      await this.api("sendMessage", { chat_id: this.cfg.chatId, text: escapeHtml(`Could not record the answer: ${errorMessage(err)}`), parse_mode: "HTML", reply_to_message_id: msg.message_id }).catch(() => undefined);
+      await this.retryPrompt(pending, msg.message_id, `Could not record the answer: ${errorMessage(err)}`);
     }
+  }
+
+  private async retryPrompt(pending: Pending, replyTo: number, text: string): Promise<void> {
+    const sent = await this.api<{ message_id: number }>("sendMessage", { chat_id: this.cfg.chatId, text: escapeHtml(text), parse_mode: "HTML", reply_to_message_id: replyTo }).catch(() => undefined);
+    if (sent) this.trackMessage(pending, sent.message_id);
+  }
+
+  private trackMessage(pending: Pending, messageId: number): void {
+    if (this.pending.get(pending.questionId) !== pending) return;
+    pending.messageIds.push(messageId);
+    this.byMessage.set(messageId, pending);
   }
 
   private finish(questionId: string): void {
     const pending = this.pending.get(questionId);
     this.pending.delete(questionId);
-    if (pending?.messageId !== undefined) this.byMessage.delete(pending.messageId);
+    for (const id of pending?.messageIds ?? []) this.byMessage.delete(id);
     for (const [key, target] of this.callbacks) if (target.questionId === questionId) this.callbacks.delete(key);
   }
 
