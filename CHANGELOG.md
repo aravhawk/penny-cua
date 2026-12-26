@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.2.1 (2026-12-26)
+
+- Git updates and rollbacks preserve local edits and the last working build. Only the installation that started an update can confirm it or roll it back.
+- Competing starts and stale shutdowns can no longer displace the running daemon. Task logs recover after interrupted writes, and uninstall keeps the service definition if the daemon fails to stop.
+- Browser captures, vision sessions and task results stay isolated. Secret redaction now handles truncated Unicode, and Discord ignores replies sent before the question.
+- Each charge counts toward the rolling spend limit for 24 hours. Cron jobs no longer run twice when clocks fall back.
+- Webhooks retry initial DNS failures, and Discord recovers when the bot token is temporarily unavailable.
+
 ## 1.2.0
 
 - New `fx` agent preset: [Vercel's fx](https://github.com/vercel-labs/fx) on AI Gateway with `deepseek/deepseek-v4.1-flash`, billed to [Vercel Token Pass](https://vercel.com/docs/ai-gateway/token-pass). Log in with `fx login vercel`. It starts fx in `ask` mode so penny-cua's permission policy answers its requests, and raises fx's limit on always-loaded MCP schemas so every penny-cua tool is offered up front. Cost is estimated at Token Pass's list price. Verified against fx 0.0.21. See docs/AGENTS.md.
