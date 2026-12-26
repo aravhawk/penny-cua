@@ -3,7 +3,7 @@ import type { Paths } from "../config/paths.js";
 import type { Engine } from "../types.js";
 import { errorMessage } from "../util/errors.js";
 import type { Logger } from "../util/logger.js";
-import { confirmBoot, createInstaller, guardBoot, runUpdate } from "./updater.js";
+import { confirmBoot, createInstaller, detectInstall, guardBoot, runUpdate } from "./updater.js";
 
 const FIRST_CHECK_MS = 2 * 60_000;
 const HEALTHY_AFTER_MS = 60_000;
@@ -47,7 +47,13 @@ export async function recoverFromBadUpdate(config: Config, paths: Paths, logger:
 export function startUpdateLoop(opts: UpdateLoopOptions): () => void {
   const { config, paths, engine, logger } = opts;
   const timers: NodeJS.Timeout[] = [];
-  const confirm = setTimeout(() => confirmBoot(paths), HEALTHY_AFTER_MS);
+  const confirm = setTimeout(() => {
+    try {
+      confirmBoot(paths, detectInstall);
+    } catch (err) {
+      logger.warn("could not confirm the update", { error: errorMessage(err) });
+    }
+  }, HEALTHY_AFTER_MS);
   confirm.unref();
   timers.push(confirm);
   if (!config.autoUpdate) return () => timers.forEach(clearTimeout);

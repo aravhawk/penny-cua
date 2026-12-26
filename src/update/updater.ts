@@ -105,15 +105,20 @@ export async function runUpdate(installer: Installer | undefined, paths: Paths, 
   return { status: "updated", message: `updated ${record.from} -> ${record.to}`, from: record.from, to: record.to, check };
 }
 
+/** Different package prefixes and source checkouts can share one Penny home. */
+function ownsRollback(install: Pick<InstallInfo, "kind" | "root">, record: RollbackRecord): boolean {
+  return install.kind === record.kind && install.root === record.root;
+}
+
 /**
  * Called first thing in the daemon. After an update, counts starts of the new version; when it keeps
  * failing to start, restores the previous version. Returns true when it did, and the process should exit so the service restarts.
  */
 export async function guardBoot(installer: Installer | undefined, paths: Paths): Promise<boolean> {
   const state = readUpdateState(paths.home);
-  if (!state.pending) return false;
+  if (!installer || !state.pending || !ownsRollback(installer, state.pending.record)) return false;
   const attempts = state.pending.attempts + 1;
-  if (attempts <= MAX_BOOT_ATTEMPTS || !installer) {
+  if (attempts <= MAX_BOOT_ATTEMPTS) {
     writeUpdateState(paths.home, { ...state, pending: { ...state.pending, attempts } });
     return false;
   }
@@ -124,9 +129,9 @@ export async function guardBoot(installer: Installer | undefined, paths: Paths):
 }
 
 /** The new version has run long enough: keep it, and keep the rollback data for `penny-cua update --rollback`. */
-export function confirmBoot(paths: Paths): void {
+export function confirmBoot(paths: Paths, currentInstall?: () => Pick<InstallInfo, "kind" | "root">): void {
   const state = readUpdateState(paths.home);
-  if (!state.pending) return;
+  if (!state.pending || (currentInstall && !ownsRollback(currentInstall(), state.pending.record))) return;
   const { pending, ...rest } = state;
   writeUpdateState(paths.home, { ...rest, lastRollback: pending.record });
 }
@@ -135,6 +140,7 @@ export async function rollbackLastUpdate(installer: Installer | undefined, paths
   const state = readUpdateState(paths.home);
   const record = state.pending?.record ?? state.lastRollback;
   if (!installer || !record) throw new UpdateError("there is no update to roll back");
+  if (!ownsRollback(installer, record)) throw new UpdateError(`the last update belongs to a different installation (${record.kind} at ${record.root})`);
   await installer.restore(record);
   const { pending: _pending, lastRollback: _last, ...rest } = state;
   writeUpdateState(paths.home, rest);
