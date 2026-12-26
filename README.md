@@ -3,6 +3,7 @@
 Hand browser and desktop tasks from an expensive agent to a cheap one that does them on a real computer.
 
 [![CI](https://github.com/aravhawk/penny-cua/actions/workflows/ci.yml/badge.svg)](https://github.com/aravhawk/penny-cua/actions/workflows/ci.yml)
+[![npm](https://img.shields.io/npm/v/penny-cua)](https://www.npmjs.com/package/penny-cua)
 [![MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 Frontier agents are poor value for clicking through forty web pages. penny-cua is the handoff target: an
@@ -18,13 +19,13 @@ Chromium through [agent-browser](https://github.com/vercel-labs/agent-browser), 
 
 ## Quickstart
 
-Needs Node 26+, Chromium or Chrome, and an ACP agent. This uses [Command Code](https://commandcode.ai). Install it from npm, or from source with [pnpm](https://pnpm.io/installation).
+Needs Node 26+, Chromium or Chrome, and an ACP agent. This uses [Command Code](https://commandcode.ai). Install it from [npm](https://www.npmjs.com/package/penny-cua), or from source with [pnpm](https://pnpm.io/installation).
 
 ```bash
 npm i -g penny-cua
 # or from source:
 # git clone https://github.com/aravhawk/penny-cua && cd penny-cua
-# pnpm install --frozen-lockfile && pnpm build && pnpm link --global
+# pnpm install --frozen-lockfile && pnpm build && pnpm add -g .
 npm i -g command-code && cmd login
 penny-cua setup                # checks the machine, the agent login, creates a vault, offers Stripe Link payments, picks a free port, installs the service
 penny-cua run "Open news.ycombinator.com and return the top 3 titles as JSON"
@@ -33,6 +34,34 @@ penny-cua run "Open news.ycombinator.com and return the top 3 titles as JSON"
 * **Raspberry Pi OS (arm64):** `sudo apt install chromium` first. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 * **Linux x64:** install `chromium` or Google Chrome. **macOS:** Chrome is picked up from `/Applications`.
 * **Display:** you never configure one. A window opens only if you have a live desktop session, otherwise the browser runs headless. Force either with `--headless` or `--headed`.
+
+## Agent setup prompt
+
+Paste this into Claude Code, Codex or Grok Bot to set penny-cua up from source:
+
+```text
+Set up penny-cua from source on this machine (Linux or macOS; on Windows use WSL2).
+
+1. Check that `node --version` is 26 or later and pnpm is installed.
+2. git clone https://github.com/aravhawk/penny-cua.git && cd penny-cua
+3. pnpm install --frozen-lockfile && pnpm check
+4. pnpm add -g .
+   Keep the clone: the global penny-cua command points into it. If pnpm has no
+   global bin directory, run `pnpm setup` and open a new shell.
+5. Make sure Chromium or Google Chrome is installed. Run `npm i -g command-code`,
+   then ask me to run `cmd login` myself.
+6. No environment variables are required. Set these only if I ask:
+   PENNY_CUA_HOME (state directory), PENNY_CUA_CONFIG (config file),
+   PENNY_CUA_HEADLESS (1, 0 or auto), PENNY_CUA_VAULT_PASSPHRASE or
+   PENNY_CUA_VAULT_PASSPHRASE_FILE (unlocks a passphrase vault).
+   Never ask me to paste a secret into chat.
+7. Verify: `penny-cua --version`, then `penny-cua doctor --probe`. Fix what it reports.
+8. Run: penny-cua run "Open example.com and return the page heading as JSON"
+   and show me the result.
+
+`penny-cua setup` is an interactive wizard (vault, payments, background service).
+Leave it for me to run.
+```
 
 ## Run it in the background
 
@@ -86,7 +115,7 @@ penny-cua vault add login --label GitHub --site github.com    # hidden prompts; 
 ```
 
 A calling agent with the `vault:write` scope can also add, update and remove entries over MCP, with server-generated passwords that never pass through it
-([docs/VAULT.md](docs/VAULT.md#managing-the-vault-over-mcp)). Saved logins sign in automatically, TOTP codes come from the vault, email codes and links are read over IMAP or Gmail, new accounts get a generated password saved before it is used,
+([docs/VAULT.md](docs/VAULT.md#managing-the-vault-over-mcp)). Saved logins sign in automatically, TOTP codes come from the vault, email codes and links are read over IMAP or Gmail,
 and new accounts get a generated password saved before it is used. Details and the captcha ladder are in [docs/IDENTITY.md](docs/IDENTITY.md).
 
 ## Payments
@@ -137,6 +166,10 @@ Tested: the engine against a scripted mock ACP agent and real Chromium, the vaul
 Not yet exercised against the real thing: a logged-in agent running a full task, OS keychains, the captcha solver APIs, Telegram and Discord, `opencode acp`, and a Pi with Wayland.
 Screenshots can't be redacted. You are responsible for following the terms of the sites you automate.
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) and the [Code of Conduct](CODE_OF_CONDUCT.md). Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
+
 ## License
 
-MIT
+[MIT](LICENSE)
