@@ -153,6 +153,50 @@ describe("git installs", () => {
     expect(outcome.message).toContain("local changes");
   });
 
+  it("keeps the last confirmed rollback when a later update is deferred after staging", async () => {
+    release("1.1.0");
+    expect((await runUpdate(installer(), paths, { idle })).status).toBe("updated");
+    confirmBoot(paths);
+
+    release("1.2.0");
+    const current = installer({}, fakeRun, "1.1.0");
+    let checks = 0;
+    expect((await runUpdate(current, paths, { idle: async () => ++checks === 1 })).status).toBe("deferred");
+    await rollbackLastUpdate(current, paths);
+    expect(readFileSync(join(root, "marker.txt"), "utf8")).toBe("1.0.0");
+    expect(readFileSync(join(root, "node_modules", "dep.txt"), "utf8")).toBe("1.0.0");
+  });
+
+  it("refuses rollback without losing local edits or consuming the backup", async () => {
+    release("1.1.0");
+    await runUpdate(installer(), paths, { idle });
+    confirmBoot(paths);
+    const current = installer({}, fakeRun, "1.1.0");
+    writeFileSync(join(root, "marker.txt"), "edited");
+    await expect(rollbackLastUpdate(current, paths)).rejects.toThrow(/local changes/);
+    expect(readFileSync(join(root, "marker.txt"), "utf8")).toBe("edited");
+    expect(readFileSync(join(root, "node_modules", "dep.txt"), "utf8")).toBe("1.1.0");
+
+    git(root, "restore", "marker.txt");
+    await expect(rollbackLastUpdate(current, paths)).resolves.toContain("1.0.0");
+  });
+
+  it("leaves the build and backup intact if rollback would overwrite an untracked file", async () => {
+    git(origin, "mv", "marker.txt", "old.txt");
+    release("1.1.0");
+    await runUpdate(installer(), paths, { idle });
+    confirmBoot(paths);
+    git(origin, "rm", "old.txt");
+    release("1.2.0");
+    await runUpdate(installer({}, fakeRun, "1.1.0"), paths, { idle });
+    confirmBoot(paths);
+    writeFileSync(join(root, "old.txt"), "local");
+    await expect(rollbackLastUpdate(installer({}, fakeRun, "1.2.0"), paths)).rejects.toThrow();
+    expect(readFileSync(join(root, "old.txt"), "utf8")).toBe("local");
+    expect(readFileSync(join(root, "node_modules", "dep.txt"), "utf8")).toBe("1.2.0");
+    expect(readFileSync(join(root, ".update", "previous", "node_modules", "dep.txt"), "utf8")).toBe("1.1.0");
+  });
+
   it("rolls back automatically when the new build fails its health check", async () => {
     release("1.1.0", { badBuild: true });
     const outcome = await runUpdate(installer(), paths, { idle });
