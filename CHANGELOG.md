@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.2 (2026-12-26)
+
+- Task timeouts now include ACP startup. If the agent stops responding during initialization or session setup, the task times out and frees the browser profile for queued work.
+- Telegram replies to retry prompts now reach the original question, even when several questions are open. Once a task ends, Penny ignores replies and button presses for its questions, including prompts still being sent.
+- The vault export test now always changes the encrypted data before checking that Penny rejects a tampered export.
+
 ## 1.2.1 (2026-12-26)
 
 - Git updates and rollbacks preserve local edits and the last working build. Only the installation that started an update can confirm it or roll it back.
