@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -50,6 +50,27 @@ describe("TaskStore", () => {
     const reopened = new TaskStore(join(dir, "tasks"), redactor);
     expect(reopened.appendEvent("task_a", { type: "log", level: "info", text: "y" }).seq).toBe(3);
     expect(reopened.readEvents("task_a", 1).map((e) => e.seq)).toEqual([2, 3]);
+  });
+
+  it.each(['{"seq":2', '{"type":"status","status":"running","seq":2}'])("keeps events appended after an unterminated tail %s", (tail) => {
+    const first = store.appendEvent("task_a", { type: "status", status: "queued" });
+    appendFileSync(join(store.taskDir("task_a"), "events.jsonl"), tail);
+    const reopened = new TaskStore(join(dir, "tasks"), redactor);
+    const last = reopened.appendEvent("task_a", { type: "status", status: "failed" });
+    const events = reopened.readEvents("task_a");
+    expect(events[0]).toEqual(first);
+    expect(events.at(-1)).toEqual(last);
+    expect(events.map((e) => e.seq)).toEqual(tail.endsWith("}") ? [1, 2, 3] : [1, 2]);
+  });
+
+  it("keeps new artifacts readable after an interrupted index append", () => {
+    const file = { name: "text.txt", kind: "file", mime: "text/plain", data: "hello" } as const;
+    const first = store.saveArtifact("task_a", file);
+    appendFileSync(join(store.taskDir("task_a"), "artifacts", "index.jsonl"), '{"id":');
+    const reopened = new TaskStore(join(dir, "tasks"), redactor);
+    const last = reopened.saveArtifact("task_a", file);
+    expect(reopened.listArtifacts("task_a")).toEqual([first, last]);
+    expect(reopened.readArtifact("task_a", last.id).bytes.toString()).toBe("hello");
   });
 
   it("redacts secrets in events, tasks and text artifacts but not binary ones", () => {

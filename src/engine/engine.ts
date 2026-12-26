@@ -19,7 +19,7 @@ import { newId } from "../util/ids.js";
 import { maskedValues, recordedForms } from "../util/redact.js";
 import { nowIso } from "../util/time.js";
 import { resolveAgentConfig } from "./acp/presets.js";
-import { EngineBusyError, startControlServer, type ControlServer } from "./control.js";
+import { startControlServer, type ControlServer } from "./control.js";
 import type { EngineDeps } from "./deps.js";
 import { HitlBroker } from "./hitl.js";
 import { SpendLedger } from "./ledger.js";
@@ -40,6 +40,7 @@ interface Entry {
   /** The task as the API shows it (views redact it further). After a restart its prompt is the redacted copy. */
   task: Task;
   run?: TaskRun;
+  settled?: Promise<void>;
   recovery?: { unansweredQuestion?: string };
   /** The prompt as written, when `task` holds only the redacted copy (from execution.json after a restart). Runner only. */
   executionPrompt?: string;
@@ -115,16 +116,17 @@ class TaskEngine implements PennyEngine {
   /* ----------------------------------------------------------- lifecycle */
 
   start(): Promise<void> {
-    this.startPromise ??= this.doStart();
+    this.startPromise ??= this.doStart().catch(async (err: unknown) => {
+      // Recovery can throw after the control and tools servers have already started.
+      await this.shutdown();
+      throw err;
+    });
     return this.startPromise;
   }
 
   private async doStart(): Promise<void> {
-    this.control = await startControlServer(this, this.deps.paths.runDir, this.deps.logger).catch((err: unknown) => {
-      if (err instanceof EngineBusyError) throw err;
-      this.deps.logger.warn("control socket unavailable", { error: errorMessage(err) });
-      return undefined;
-    });
+    // The control socket also owns the state directory. Never recover tasks without it.
+    this.control = await startControlServer(this, this.deps.paths.runDir, this.deps.logger);
     await this.rpc.start();
     this.store.reconcileOrphans();
     for (const task of this.store.loadAll()) {
@@ -158,7 +160,7 @@ class TaskEngine implements PennyEngine {
     for (const entry of runs) entry.run?.interrupt();
     let giveUp: NodeJS.Timeout | undefined;
     await Promise.race([
-      Promise.allSettled(runs.map((e) => e.run && this.waitSettled(e))),
+      Promise.allSettled(runs.map((e) => e.settled)),
       new Promise((resolve) => (giveUp = setTimeout(resolve, (this.deps.killGraceMs ?? 4000) + 3000))),
     ]);
     clearTimeout(giveUp);
@@ -166,13 +168,6 @@ class TaskEngine implements PennyEngine {
     for (const notifier of this.deps.notifiers ?? []) await notifier.stop().catch(() => undefined);
     await this.control?.close().catch(() => undefined);
     await this.rpc.stop();
-  }
-
-  private waitSettled(entry: Entry): Promise<void> {
-    return new Promise((resolve) => {
-      const check = (): void => (entry.run ? void setTimeout(check, 25) : resolve());
-      check();
-    });
   }
 
   private recover(): void {
@@ -492,7 +487,7 @@ class TaskEngine implements PennyEngine {
       t.status = "running";
       t.startedAt ??= nowIso();
     });
-    void this.runEntry(entry, run);
+    entry.settled = this.runEntry(entry, run);
   }
 
   private async runEntry(entry: Entry, run: TaskRun): Promise<void> {
@@ -510,6 +505,7 @@ class TaskEngine implements PennyEngine {
       });
     } finally {
       entry.run = undefined;
+      entry.settled = undefined;
       this.pump();
     }
   }

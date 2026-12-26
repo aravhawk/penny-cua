@@ -1,6 +1,7 @@
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { readFileSync, rmdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHarness, type Harness } from "../../tests/helpers/engine-harness.js";
 import { EMPTY_USAGE, type Answer, type Notifier, type Question, type Task } from "../types.js";
 import { SecretRedactor } from "../util/redact.js";
@@ -27,6 +28,34 @@ const seed = (h: Harness, id: string, status: Task["status"], extra: Partial<Tas
 };
 
 describe("crash recovery", () => {
+  it("releases both listeners when loading a running task fails during startup", async () => {
+    const h = harness({ script: { turns: [] } });
+    const store = seed(h, "task_run", "running");
+    writeFileSync(join(store.taskDir("task_run"), "session.json"), "{");
+    await expect(h.engine.start()).rejects.toBeInstanceOf(SyntaxError);
+    expect(await daemonRunning(join(h.home, "run"))).toBe(false);
+    expect(() => h.engine.rpc.endpoint).toThrow(/not started/);
+  });
+
+  it("stops waiting after the shutdown deadline even if browser setup never settles", async () => {
+    let release!: () => void;
+    const blocked = new Promise<never>((_, reject) => {
+      release = () => reject(new Error("browser setup stopped"));
+    });
+    const h = harness({ script: { turns: [] }, deps: { browserFactory: () => blocked } });
+    await h.engine.startTask({ prompt: "x" });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const stopping = h.engine.shutdown();
+      await vi.advanceTimersByTimeAsync(3500);
+      await stopping;
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+      release();
+    }
+  });
+
   it("fails tasks that were running or waiting when the daemon died, with a note", async () => {
     const h = harness({ script: { turns: [] } });
     seed(h, "task_run", "running", { startedAt: new Date().toISOString() });
@@ -88,6 +117,44 @@ describe("crash recovery", () => {
 });
 
 describe("one engine per state directory", () => {
+  it("does not recover tasks when it cannot acquire the control socket", async () => {
+    const h = harness({ script: { turns: [] } });
+    const store = seed(h, "task_run", "running");
+    rmdirSync(join(h.home, "run"));
+    await expect(h.engine.start()).rejects.toMatchObject({ syscall: "listen", address: join(h.home, "run", "control.sock") });
+    expect(store.get("task_run")?.status).toBe("running");
+  });
+
+  it("reclaims an abandoned socket without letting two starters replace each other", async () => {
+    const first = harness({ script: { turns: [] } });
+    const second = harness({ script: { turns: [] }, home: first.home });
+    const run = join(first.home, "run");
+    execFileSync(process.execPath, ["-e", "require('node:net').createServer().listen(process.argv[1], () => process.exit(0))", join(run, "control.sock")]);
+    const results = await Promise.allSettled([first.engine.start(), second.engine.start()]);
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    expect(results.find((r) => r.status === "rejected")?.reason).toBeInstanceOf(EngineBusyError);
+    expect(await daemonRunning(run)).toBe(true);
+  });
+
+  it("allows exactly one of two simultaneous starts on an empty run directory", async () => {
+    const first = harness({ script: { turns: [] } });
+    const second = harness({ script: { turns: [] }, home: first.home });
+    const results = await Promise.allSettled([first.engine.start(), second.engine.start()]);
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    expect(results.find((r) => r.status === "rejected")?.reason).toBeInstanceOf(EngineBusyError);
+    expect(await daemonRunning(join(first.home, "run"))).toBe(true);
+  });
+
+  it("does not unlink a successor's control socket on repeated shutdown", async () => {
+    const first = harness({ script: { turns: [] } });
+    await first.engine.start();
+    await first.stop();
+    const second = harness({ script: { turns: [] }, home: first.home });
+    await second.engine.start();
+    await first.stop();
+    expect(await daemonRunning(join(first.home, "run"))).toBe(true);
+  });
+
   it("refuses a second engine while the first runs, and leaves its running task alone", async () => {
     const first = harness({ script: { turns: [[{ hang: true }]] } });
     const started = await first.engine.startTask({ prompt: "x" });

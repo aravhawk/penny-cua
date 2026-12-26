@@ -1,6 +1,9 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type { UpstreamCall } from "../browser/batch.js";
+import { PennyError } from "../util/errors.js";
 import { BLUR_OFF, BLUR_ON } from "./blur.js";
 import { downscalePng } from "./png.js";
 
@@ -28,11 +31,21 @@ function annotationsOf(result: CallToolResult): Annotation[] {
   return Array.isArray(data?.annotations) ? (data.annotations as Annotation[]) : [];
 }
 
-function pngOf(result: CallToolResult): Buffer | undefined {
-  const image = result.content.find((part) => part.type === "image");
-  if (image && "data" in image) return Buffer.from(image.data, "base64");
-  const path = result.content.map((part) => (part.type === "text" ? part.text.trim() : "")).find((text) => text.endsWith(".png"));
-  return path && existsSync(path) ? readFileSync(path) : undefined;
+/** agent-browser's timestamp filenames can collide across sessions. Large images are only returned on disk. */
+export async function capturePng<T extends { isError?: boolean; content?: Array<{ type: string; data?: unknown }> }>(
+  take: (path: string) => Promise<T>,
+): Promise<{ png: Buffer; result: T }> {
+  const dir = mkdtempSync(join(tmpdir(), "penny-shot-"));
+  const path = join(dir, "capture.png");
+  try {
+    const result = await take(path);
+    const data = result.content?.find((part) => part.type === "image")?.data;
+    const png = typeof data === "string" && data ? Buffer.from(data, "base64") : existsSync(path) ? readFileSync(path) : undefined;
+    if (result.isError || !png?.length) throw new PennyError("agent-browser returned no screenshot data", "browser_error", 502);
+    return { png, result };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 function describeRef(snapshot: string, ref: string): string {
@@ -50,14 +63,8 @@ function describeRef(snapshot: string, ref: string): string {
  */
 export async function captureAnnotated(call: UpstreamCall, opts: { detail: Detail; lowPx: number; snapshot?: string }): Promise<Shot> {
   await call("agent_browser_eval", { script: BLUR_ON }).catch(() => undefined);
-  let result: CallToolResult;
-  try {
-    result = await call("agent_browser_screenshot", { annotate: true });
-  } finally {
-    await call("agent_browser_eval", { script: BLUR_OFF }).catch(() => undefined);
-  }
-  const png = pngOf(result);
-  if (result.isError || !png) throw new Error("the browser returned no screenshot");
+  const { png, result } = await capturePng((path) => call("agent_browser_screenshot", { annotate: true, path }))
+    .finally(() => call("agent_browser_eval", { script: BLUR_OFF }).catch(() => undefined));
   const scaled = opts.detail === "low" ? downscalePng(png, opts.lowPx) : undefined;
   const scale = scaled?.scale ?? 1;
   const entries = annotationsOf(result)
