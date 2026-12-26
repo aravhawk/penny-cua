@@ -168,6 +168,30 @@ describe("TelegramNotifier", () => {
     await notifier.stop();
   });
 
+  it("routes a reply to the bot's retry prompt while another question is open", async () => {
+    const { tg, notifier, answers } = await setup();
+    await notifier.notifyQuestion(task, question());
+    await notifier.notifyQuestion({ ...task, id: "task_2" }, question({ id: "q2", taskId: "task_2" }));
+    tg.push([text("maybe", { reply_to_message: { message_id: 100 } })]);
+    await until(() => tg.of("getUpdates").length === 2);
+    tg.push([text("2", { reply_to_message: { message_id: 102 } })]);
+    await until(() => tg.of("getUpdates").length === 3);
+    await notifier.stop();
+    expect(answers).toEqual([{ taskId: "task_1", questionId: "q1", answer: { value: "Work", by: "telegram:7" } }]);
+  });
+
+  it("retires a finished task's question even if its notification is still in flight", async () => {
+    const { tg, notifier, answers } = await setup();
+    const sending = notifier.notifyQuestion(task, question());
+    await notifier.notifyDone({ ...task, status: "cancelled" });
+    await sending;
+    await notifier.notifyQuestion({ ...task, id: "task_2" }, question({ id: "q2", taskId: "task_2" }));
+    tg.push([text("2"), text("1", { reply_to_message: { message_id: 100 } })]);
+    await until(() => tg.of("getUpdates").length === 2);
+    await notifier.stop();
+    expect(answers).toEqual([{ taskId: "task_2", questionId: "q2", answer: { value: "Work", by: "telegram:7" } }]);
+  });
+
   it("ignores other chats and users that are not allowed", async () => {
     const { tg, notifier, answers } = await setup();
     await notifier.notifyQuestion(task, question({ kind: "text", options: undefined }));
