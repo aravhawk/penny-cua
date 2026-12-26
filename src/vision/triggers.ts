@@ -55,7 +55,7 @@ export class StuckTracker {
     this.lastAction = action;
     this.lastPage = page;
     if (result.isError && REF_ERROR.test(result.text)) this.refErrors += 1;
-    else if (!result.isError) this.refErrors = 0;
+    else this.refErrors = 0;
     if (this.refErrors >= 2) return "ref_error";
     return this.repeats >= 3 ? "repeat" : undefined;
   }

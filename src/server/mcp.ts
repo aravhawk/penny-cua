@@ -60,7 +60,7 @@ const EVENT_IDLE_MS = 150;
 
 const INSTRUCTIONS = [
   "penny-cua runs browser/desktop tasks on a real computer using a cheap agent.",
-  "Workflow: start_task (optionally with wait=60 to long-poll in the same call) -> if status is waiting_input answer the pending question with answer_question -> read result from get_task/wait_task -> get_artifacts for screenshots/files.",
+  "Workflow: start_task (optionally with wait=60 to long-poll in the same call) -> on waiting_input call answer_question with task_id from id, question_id from needs_answer.question_id and the user’s value -> read result from get_task/wait_task -> get_artifacts for screenshots/files.",
   "Prefer wait_task over polling get_task. Tasks can take minutes; a wait that times out just returns the current state, call it again.",
   "Never send passwords or card numbers in prompts: store passwords in the vault (penny-cua vault add on the host, or vault_add/vault_update with generate so the value never passes through you) and refer to them by label. Cards are never stored; payments go through Link.",
 ].join(" ");
@@ -73,7 +73,7 @@ function json(value: unknown): CallToolResult {
 }
 
 /** Compact, LLM-oriented view of a task. A pending question is surfaced first so callers cannot miss it. */
-function taskView(task: Task, opts: { includePrompt?: boolean } = {}): Record<string, unknown> {
+function taskView(task: Task, opts: { includePrompt?: boolean } = {}) {
   const q = task.pendingQuestion && !task.pendingQuestion.answeredAt ? task.pendingQuestion : undefined;
   const next = q
     ? "A human decision is needed: call answer_question with this question_id."
@@ -111,6 +111,8 @@ function taskView(task: Task, opts: { includePrompt?: boolean } = {}): Record<st
     ...(task.notBefore ? { not_before: task.notBefore } : {}),
   };
 }
+
+export type McpTaskView = ReturnType<typeof taskView>;
 
 function eventView(e: TaskEvent): Record<string, unknown> {
   return JSON.parse(JSON.stringify(e, (_k, v: unknown) => (typeof v === "string" ? truncate(v, EVENT_TEXT_CAP) : v))) as Record<string, unknown>;
@@ -670,7 +672,7 @@ export function createMcpServer(deps: McpDeps): McpServer {
       {
         title: "Answer a task's question",
         description:
-          "Answer the pending question shown as needs_answer in a task. value: for code/text the text itself; for choice one of the options; for approval/payment one of approved|denied (a payment is approved in the Link app, never by this answer: approved only re-checks, denied cancels it); for approval-type human steps use done|cannot. Only relay answers a real human gave you; do not guess codes.",
+          "Pass id as task_id and needs_answer.question_id as question_id. For value use the code or text, a listed choice, done|cannot for a human step, or approved|denied for payment. Only the user can approve in Link. approved re-checks Link and denied cancels. Relay only user-provided answers. Never guess codes.",
         inputSchema: { task_id: taskId, question_id: z.string().min(1).max(64), value: z.string().min(1).max(2000) },
       },
       guarded("answer_question", async (args: { task_id: string; question_id: string; value: string }) => {

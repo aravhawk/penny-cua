@@ -1,3 +1,4 @@
+import { toUSVString } from "node:util";
 import type { Redactor } from "../types.js";
 
 const MIN_SECRET_LENGTH = 4;
@@ -15,11 +16,15 @@ export class SecretRedactor implements Redactor {
 
   add(secret: string): void {
     if (!secret || secret.length < MIN_SECRET_LENGTH) return;
+    // A string clipped between surrogate halves cannot be passed to encodeURIComponent.
+    const bytes = Buffer.from(secret, "utf8");
+    const utf8 = toUSVString(secret);
     const forms = [
       secret,
-      encodeURIComponent(secret),
-      Buffer.from(secret, "utf8").toString("base64"),
-      Buffer.from(secret, "utf8").toString("base64url"),
+      utf8,
+      encodeURIComponent(utf8),
+      bytes.toString("base64"),
+      bytes.toString("base64url"),
       JSON.stringify(secret).slice(1, -1),
     ];
     let changed = false;

@@ -118,19 +118,32 @@ export function loadConfig(opts: LoadOptions = {}): LoadedConfig {
   return loaded(result.data, inputs);
 }
 
-/** A copy of `tree` without the value at `path`. */
-function without(tree: Record<string, unknown>, path: readonly string[]): Record<string, unknown> {
+/** Set or remove a setting on a private copy. A numeric path inside a list means an index. */
+function editSetting(tree: Record<string, unknown> | unknown[], path: readonly string[], value: unknown): boolean {
   const [head, ...rest] = path;
-  if (head === undefined || !(head in tree)) return tree;
-  const child = tree[head];
-  const out = { ...tree };
-  if (rest.length === 0 || !isPlainObject(child)) delete out[head];
-  else {
-    const trimmed = without(child, rest);
-    if (trimmed === child) return tree;
-    out[head] = trimmed;
+  if (head === undefined || (value === undefined && !Object.hasOwn(tree, head))) return false;
+  if (Array.isArray(tree)) {
+    const index = Number(head);
+    if (!Number.isInteger(index) || index < 0 || index >= tree.length) return false;
+    if (rest.length === 0) {
+      if (value === undefined) tree.splice(index, 1);
+      else tree[index] = value;
+      return true;
+    }
+    const child: unknown = tree[index];
+    return (isPlainObject(child) || Array.isArray(child)) && editSetting(child, rest, value);
   }
-  return out;
+  if (rest.length === 0) {
+    if (value === undefined) delete tree[head];
+    else tree[head] = value;
+    return true;
+  }
+  const child = Object.hasOwn(tree, head) ? tree[head] : undefined;
+  if (isPlainObject(child) || Array.isArray(child)) return editSetting(child, rest, value);
+  if (value === undefined) return false;
+  const section = {};
+  tree[head] = section;
+  return editSetting(section, rest, value);
 }
 
 /**
@@ -145,14 +158,25 @@ export function loadConfigLenient(opts: LoadOptions = {}): LoadedConfig {
   for (let round = 0; round < 50; round++) {
     const result = configSchema.safeParse(tree);
     if (result.success) return loaded(result.data, inputs, issues);
-    for (const issue of zodIssues(result.error)) {
+    // Only a repair needs a private copy, since overrides can share objects with the caller.
+    if (round === 0) tree = structuredClone(tree);
+    // Repair lists from the end so removing one entry never changes a later repair's index.
+    // Ignore an invalid entry as a unit, but report every field at its original path to setup.
+    const indexed = result.error.issues.filter((i) => i.path.some((key) => typeof key === "number"));
+    const removed = new Set<string>();
+    for (const issue of indexed.reverse()) {
+      const path = issue.path.map(String);
+      issues.push({ path, message: issue.message });
+      const entry = path.slice(0, issue.path.findIndex((key) => typeof key === "number") + 1);
+      const key = JSON.stringify(entry);
+      if (!removed.has(key)) editSetting(tree, entry, undefined);
+      removed.add(key);
+    }
+    const ordinary = result.error.issues.filter((i) => !i.path.some((key) => typeof key === "number"));
+    for (const issue of zodIssues({ issues: ordinary })) {
       if (!issues.some((i) => !i.env && i.path.join(".") === issue.path.join("."))) issues.push(issue);
       for (let depth = issue.path.length; depth > 0; depth--) {
-        const next = without(tree, issue.path.slice(0, depth));
-        if (next !== tree) {
-          tree = next;
-          break;
-        }
+        if (editSetting(tree, issue.path.slice(0, depth), undefined)) break;
       }
     }
   }
@@ -171,15 +195,11 @@ function configIssues(raw: Record<string, unknown>): ConfigIssue[] {
  * Returns the problems the new value would cause, in which case nothing is written.
  */
 export function saveConfigValue(file: string, path: readonly string[], value: unknown): ConfigIssue[] {
-  const raw = structuredClone(readRawConfig(file));
-  const before = new Set(configIssues(raw).map((i) => i.path.join(".")));
-  let next = without(raw, path);
+  const next = readRawConfig(file);
+  const before = new Set(configIssues(next).map((i) => i.path.join(".")));
+  if (!editSetting(next, path, value)) return value === undefined ? [] : [{ path: [...path], message: "setting does not exist" }];
   if (value !== undefined) {
-    let node = (next = structuredClone(next));
-    for (const key of path.slice(0, -1)) node = (isPlainObject(node[key]) ? node[key] : (node[key] = {})) as Record<string, unknown>;
-    node[path[path.length - 1] as string] = value;
-    const target = path.join(".");
-    const rejected = configIssues(next).filter((i) => i.path.join(".").startsWith(target) || !before.has(i.path.join(".")));
+    const rejected = configIssues(next).filter((i) => path.every((key, n) => i.path[n] === key) || !before.has(i.path.join(".")));
     if (rejected.length > 0) return rejected;
   }
   if (existsSync(file)) copyFileSync(file, `${file}.bak`);

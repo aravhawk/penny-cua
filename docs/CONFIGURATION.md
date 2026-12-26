@@ -13,8 +13,8 @@ Values that hold credentials accept a literal, `{"env": "NAME"}`, or `{"vault": 
 | `limits.maxSteps` | 80 | Tool calls per task. |
 | `limits.timeoutSec` | 1200 | Wall clock per task, not counting time spent waiting for a human. |
 | `limits.questionTimeoutSec` | 14400 | How long a question waits for an answer (4 h). The task stays parked with its browser open until then; when it expires the task's log says so and the agent is told to go on without the answer. An agent may ask for a longer wait, never a shorter one. |
-| `limits.budgetUsd` | none | Per-task spend cap. |
-| `limits.dailyBudgetUsd` | none | Rolling 24-hour spend cap across tasks. |
+| `limits.budgetUsd` | none | Per-task cap on reported or estimated spend. Unmetered usage cannot be capped. |
+| `limits.dailyBudgetUsd` | none | Rolling 24-hour cap on reported or estimated spend across tasks. |
 | `browser.headless` | `auto` | `auto` opens a window only when this user has a live Wayland or X11 session (macOS: a GUI login) and otherwise runs headless. `true` always runs headless. `false` asks for a window and still falls back to headless when none exists. The mode picked is logged on every task. `--headless`, `--headed` and `PENNY_CUA_HEADLESS=1\|0\|auto` override it. |
 | `browser.tools` | `lean` | `lean` offers the 17 browser tools tasks use; `full` offers agent-browser's whole core set at about seven times the token cost. |
 | `browser.maxOutputChars` | 6000 | Longest text a browser tool returns to the agent (0 = no cap). |

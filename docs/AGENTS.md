@@ -48,15 +48,15 @@ Context stays append-only so the provider's prompt cache keeps hitting: the firs
 
 Every task reports `usage`: tokens, dollars, steps. Tokens are split into `inputTokens` (read fresh), `cachedTokens` (served from the prompt cache) and `outputTokens`; `totalTokens` is their sum. `penny-cua run` prints the split and the task log shows it for each agent prompt. The dollar figure is the agent's own when it reports one (`costSource: "agent"`); otherwise tokens are priced with the agent's `pricing` (`"estimated"`); with no signal at all it is `"unknown"` and caps cannot be enforced, which is logged.
 
-The token count is the agent's context size added up over its model calls, because every call re-reads the whole conversation; almost all of it is cached input, which is why a task that reports 240k tokens can cost under a cent. Command Code's own system prompt and built-in tools are sent by its servers on every call and are not visible to penny-cua; they are part of that total. What penny-cua adds to that context on every call is small and covered by a size test (`src/engine/token-budget.test.ts`): about 2.8k tokens with no vault (a 17-tool browser set at about 1k, penny's own tools and skills at about 1.8k) and about 5.2k with a vault and a mailbox, down from about 13k when the full tool set and every skill were always sent. Skills and tools for the vault, email and payments are only offered when a vault, a mailbox or a Link login exists. Snapshots are the other big cost: they are compacted and capped at `browser.maxOutputChars`, and the agent is told to use `eval`, `read`, `selector` and `delta` instead of re-snapshotting a whole page.
+The token count is the agent's context size added up over its model calls, because every call re-reads the whole conversation; the cached fraction and token prices depend on the provider. Command Code's own system prompt and built-in tools are sent by its servers on every call and are not visible to penny-cua; they are part of that total. What penny-cua adds to that context on every call is small and covered by a size test (`src/engine/token-budget.test.ts`): about 2.8k tokens with no vault (a 17-tool browser set at about 1k, penny's own tools and skills at about 1.8k) and about 5.2k with a vault and a mailbox, down from about 13k when the full tool set and every skill were always sent. Skills and tools for the vault, email and payments are only offered when a vault, a mailbox or a Link login exists. Snapshots are the other big cost: they are compacted and capped at `browser.maxOutputChars`, and the agent is told to use `eval`, `read`, `selector` and `delta` instead of re-snapshotting a whole page.
 
 When the agent stops at its plan's usage or rate limit (Claude Code's 5-hour limit, a Command Code plan running out) instead of finishing, the task fails with an error that says so, rather than passing the notice off as a result. Run it again once the limit resets.
 
-Caps are enforced by the engine whatever the agent does: `limits.maxSteps`, `limits.timeoutSec`, `limits.budgetUsd` per task and `limits.dailyBudgetUsd` across tasks. A task can lower these but not raise them.
+The engine enforces `limits.maxSteps` and `limits.timeoutSec` even without usage data. It checks `limits.budgetUsd` and `limits.dailyBudgetUsd` against reported or estimated spend. A task can lower its limits but cannot raise them.
 
 ## Off-peak scheduling
 
-DeepSeek is cheaper outside **01:00-04:00 and 06:00-10:00 UTC, Monday to Friday**. `schedule.offPeak.mode`:
+The default peak windows are **01:00-04:00 and 06:00-10:00 UTC, Monday to Friday**. Match them to your provider’s pricing before using `schedule.offPeak.mode`.
 
 * `hint` (default): `penny-cua run` notes when peak pricing applies; `penny-cua offpeak` prints the windows and the next off-peak start.
 * `defer`: tasks submitted with `scheduleHint: "off_peak"` (or `run --off-peak`) wait for the next off-peak window, up to `maxDelaySec`.
@@ -66,16 +66,16 @@ The windows are configurable (`peakWindowsUtc`) for other providers.
 
 ## Command Code Go
 
-The cheapest setup I know is Command Code's Go plan with DeepSeek V4.1 Flash. When this was written the plan was $1 a month plus payment fees and included about $10 of usage credit, and Flash cost about $0.15 input and $0.60 output per million tokens off-peak ($0.30 and $1.20 at peak). Check [commandcode.ai/pricing](https://commandcode.ai/pricing) for current terms. This is not sponsored and has no affiliation with Command Code.
+See [Command Code pricing](https://commandcode.ai/pricing) for current plan terms and usage credits.
 
 ## Vercel Token Pass
 
-The `fx` preset runs [Vercel's fx](https://github.com/vercel-labs/fx) against AI Gateway with DeepSeek V4.1 Flash, one of [Token Pass](https://vercel.com/docs/ai-gateway/token-pass)'s featured models. When this was written Token Pass was $5 a month per team for an allowance worth $50 of DeepSeek V4.1 Flash at its off-peak list price ($100 measured at DeepSeek's on-peak rates), capped at 20% of the allowance per 5-hour window. Token Pass Plus ($20) doubles that and drops the window. Token Pass bills DeepSeek at the off-peak rate around the clock, so off-peak scheduling saves nothing on this agent.
+The `fx` preset runs [Vercel’s fx](https://github.com/vercel-labs/fx) against AI Gateway with DeepSeek V4.1 Flash. Check [Token Pass](https://vercel.com/docs/ai-gateway/token-pass) for current rates, allowances and limits.
 
 * **Login**: `fx login vercel` with an account on the team that has Token Pass. penny-cua starts agents with a minimal environment, so an `AI_GATEWAY_API_KEY` exported from your shell (what `vercel ai-gateway setup --agent fx` does) does not reach fx. Use the Vercel login.
 * **Model**: `deepseek/deepseek-v4.1-flash` follows the latest snapshot (1214 when this was written). Pin `deepseek/deepseek-v4.1-flash-1214` or `-1017` with `agents.fx.model`. fx sends its own session titles and vision fallback to `zai/glm-5.3-flash`, also a featured model.
 * **Permissions**: the preset starts fx in `ask` mode, so its permission requests go to penny-cua's `permissions` policy. fx's default `auto` mode would send every MCP tool call, which means every browser step, to a review model first. The preset also raises fx's limit on always-loaded MCP tool schemas from 64 KiB to 256 KiB so that all of penny-cua's tools are offered from the start.
-* **Cost**: `usage` is estimated at the list price ($0.15 input, $0.003 cached, $0.60 output per million tokens). That is what a task draws from the allowance and what it costs once the allowance falls back to AI Gateway credits, not what you pay for the subscription.
+* **Cost** estimates use the configured token prices. Check the provider’s billing records for subscription charges and credit usage.
 * **Limits**: when the 5-hour window or the month runs out, a standard credential falls back to paid AI Gateway credits. A Token Pass-scoped key fails instead with "Your Vercel Token Pass 5-hour limit is used up" or "credits are used up", and the task fails as a usage-limit stop.
 * Escalation runs only while `escalation.agent` (default `command-code`) drives the task. Set it to `fx` to escalate fx tasks. `vision.agent` matters only when `vision.model` is set.
 

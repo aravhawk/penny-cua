@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import type { BrowserDriver } from "../types.js";
 import { BLUR_OFF, BLUR_ON } from "../vision/blur.js";
+import { capturePng } from "../vision/capture.js";
 import { PennyError } from "../util/errors.js";
 import type { ResolvedBinary } from "./binary.js";
 
@@ -41,8 +42,8 @@ export class AgentBrowserDriver implements BrowserDriver {
         child.kill("SIGKILL");
         reject(new PennyError(`agent-browser ${tool} timed out after ${timeoutMs}ms`, "browser_timeout", 504));
       }, timeoutMs);
-      child.stdout.on("data", (d: Buffer) => (out += d.toString("utf8")));
-      child.stderr.on("data", (d: Buffer) => (err += d.toString("utf8")));
+      child.stdout.setEncoding("utf8").on("data", (d: string) => (out += d));
+      child.stderr.setEncoding("utf8").on("data", (d: string) => (err += d));
       child.on("error", (e) => {
         clearTimeout(timer);
         reject(new PennyError(`failed to run agent-browser: ${e.message}`, "browser_unavailable", 503));
@@ -103,10 +104,8 @@ export class AgentBrowserDriver implements BrowserDriver {
   async screenshot(opts?: { annotate?: boolean }): Promise<Buffer> {
     await this.call("agent_browser_eval", { script: BLUR_ON }).catch(() => undefined);
     try {
-      const res = await this.call("agent_browser_screenshot", opts?.annotate ? { annotate: true } : {});
-      const image = res.content?.find((c) => c.type === "image" && c.data);
-      if (!image?.data) throw new PennyError("agent-browser returned no screenshot data", "browser_error", 502);
-      return Buffer.from(image.data, "base64");
+      const { png } = await capturePng((path) => this.call("agent_browser_screenshot", { path, ...(opts?.annotate ? { annotate: true } : {}) }));
+      return png;
     } finally {
       await this.call("agent_browser_eval", { script: BLUR_OFF }).catch(() => undefined);
     }

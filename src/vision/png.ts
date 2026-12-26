@@ -38,6 +38,7 @@ export function decodePng(png: Buffer): Raster | undefined {
     const type = png.toString("latin1", at + 4, at + 8);
     const body = png.subarray(at + 8, at + 8 + length);
     if (type === "IHDR") {
+      if (body.length !== 13) return undefined;
       width = body.readUInt32BE(0);
       height = body.readUInt32BE(4);
       if (body[8] !== 8 || body[12] !== 0) return undefined;
@@ -129,12 +130,13 @@ export function downscalePng(png: Buffer, maxSide: number): Scaled | undefined {
   const width = Math.max(1, Math.round(source.width * scale));
   const height = Math.max(1, Math.round(source.height * scale));
   const out = Buffer.alloc(width * height * 4);
+  // Rounding the shorter side changes its ratio. Map each axis to the full source extent.
   for (let y = 0; y < height; y++) {
-    const y0 = Math.floor(y / scale);
-    const y1 = Math.min(source.height, Math.max(y0 + 1, Math.ceil((y + 1) / scale)));
+    const y0 = Math.floor((y * source.height) / height);
+    const y1 = Math.ceil(((y + 1) * source.height) / height);
     for (let x = 0; x < width; x++) {
-      const x0 = Math.floor(x / scale);
-      const x1 = Math.min(source.width, Math.max(x0 + 1, Math.ceil((x + 1) / scale)));
+      const x0 = Math.floor((x * source.width) / width);
+      const x1 = Math.ceil(((x + 1) * source.width) / width);
       const sum = [0, 0, 0, 0];
       let count = 0;
       for (let sy = y0; sy < y1; sy++) {

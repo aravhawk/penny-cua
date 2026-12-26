@@ -91,6 +91,35 @@ describe("createWebhookSender", () => {
     expect(sleeps).toEqual([500, 1000, 2000]);
   });
 
+  it("shares the retry budget between the first DNS lookup and the POST", async () => {
+    let lookups = 0;
+    const { s, calls, sleeps } = sender({
+      callbacks: { retries: 1 },
+      statuses: [503, 200],
+      lookup: async () => {
+        if (++lookups === 1) throw new Error("getaddrinfo EAI_AGAIN");
+        return publicLookup();
+      },
+    });
+    await s.send(task(), "task.finished");
+    expect(calls).toHaveLength(1);
+    expect(sleeps).toEqual([500]);
+    expect(lookups).toBe(3); // failed lookup, successful preflight, then recheck before POST
+  });
+
+  it("releases unread response streams on retry and success", async () => {
+    const cancelled: number[] = [];
+    const statuses = [503, 200];
+    const { s } = sender({
+      fetch: async () => {
+        const status = statuses.shift()!;
+        return new Response(new ReadableStream({ cancel: () => void cancelled.push(status) }), { status });
+      },
+    });
+    await s.send(task(), "task.finished");
+    expect(cancelled).toEqual([503, 200]);
+  });
+
   it("gives up after the configured retries and logs without throwing", async () => {
     const { s, calls, warnings } = sender({ statuses: [500], callbacks: { retries: 2 } });
     await expect(s.send(task(), "task.finished")).resolves.toBeUndefined();

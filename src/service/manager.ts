@@ -181,12 +181,21 @@ export async function installService(ctx: ServiceContext, opts: { headed?: boole
 export async function uninstallService(ctx: ServiceContext): Promise<{ removed: boolean }> {
   requireSupported(ctx);
   const file = unitPath(ctx);
-  if (ctx.platform === "darwin") await ctx.exec("launchctl", ["bootout", `${guiDomain(ctx)}/${LAUNCHD_LABEL}`]);
-  else await ctx.exec("systemctl", ["--user", "disable", "--now", SERVICE_NAME]);
-  const existed = existsSync(file);
+  if (!existsSync(file)) return { removed: false };
+  if (ctx.platform === "darwin") {
+    const stop = await ctx.exec("launchctl", ["bootout", `${guiDomain(ctx)}/${LAUNCHD_LABEL}`]);
+    // An installed plist can already be unloaded (no such process or service).
+    if (stop.code !== 0 && stop.code !== 3 && stop.code !== 113) fail("launchctl bootout failed", stop);
+  } else {
+    const stop = await ctx.exec("systemctl", ["--user", "disable", "--now", SERVICE_NAME]);
+    if (stop.code !== 0) fail("could not stop and disable the service", stop);
+  }
   rmSync(file, { force: true });
-  if (ctx.platform === "linux") await ctx.exec("systemctl", ["--user", "daemon-reload"]);
-  return { removed: existed };
+  if (ctx.platform === "linux") {
+    const reload = await ctx.exec("systemctl", ["--user", "daemon-reload"]);
+    if (reload.code !== 0) fail("unit removed but systemd reload failed", reload, "Run systemctl --user daemon-reload.");
+  }
+  return { removed: true };
 }
 
 const runningDetail = (healthy: boolean, httpError: string | undefined): string =>

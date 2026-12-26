@@ -73,3 +73,20 @@ describe("loadSkills", () => {
     expect(loadSkills({ builtinDir: BUILTIN_SKILLS_DIR, userDir: missing, includeDesktop: false }).length).toBeGreaterThan(0);
   });
 });
+
+describe("task constraints in the agent prompt", () => {
+  it.each([10, 90])("states the exact %i-second deadline", (timeoutSec) => {
+    const text = buildPrompt({ spec: { prompt: "p" }, limits: { ...limits, timeoutSec } });
+    expect(text).toContain(`${timeoutSec} sec wall clock`);
+  });
+
+  it("omits desktop instructions when the task opts out on a capable host", () => {
+    const text = buildPrompt({
+      spec: { prompt: "p", desktop: false },
+      limits,
+      desktop: { available: true, platform: "linux", session: "x11", pointerInput: true, semanticActions: true, notes: [] },
+    });
+    expect(text).not.toContain("# Desktop");
+    expect(text).not.toContain("Desktop session:");
+  });
+});

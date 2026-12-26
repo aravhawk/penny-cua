@@ -33,6 +33,8 @@ export interface VisionAnswer {
  */
 export class VisionHelper {
   private conn: AcpConnection | undefined;
+  private pending = Promise.resolve();
+  private closed = false;
   private text = "";
   private cumulativeCost = 0;
 
@@ -43,7 +45,16 @@ export class VisionHelper {
     if (update.sessionUpdate === "usage_update" && update.cost?.currency.toUpperCase() === "USD") this.cumulativeCost = update.cost.amount;
   };
 
-  async ask(png: Buffer, question: string): Promise<VisionAnswer> {
+  ask(png: Buffer, question: string): Promise<VisionAnswer> {
+    // The connection routes updates for one active session. Keep each look together, even
+    // when the browser issues parallel tool calls, and let the next look run after a failure.
+    const answer = this.pending.then(() => this.askOnce(png, question));
+    this.pending = answer.then(() => undefined, () => undefined);
+    return answer;
+  }
+
+  private async askOnce(png: Buffer, question: string): Promise<VisionAnswer> {
+    if (this.closed) throw new Error("vision helper closed");
     const { agent, model, cwd, logger, redact } = this.opts;
     const open = this.opts.open ?? AcpConnection.open;
     this.conn ??= await open({
@@ -55,26 +66,33 @@ export class VisionHelper {
       permission: { policy: "deny-all", mcpServerNames: [], taskDir: cwd },
       onUpdate: this.onUpdate,
     });
-    const before = this.cumulativeCost;
+    if (this.closed) {
+      await this.close();
+      throw new Error("vision helper closed");
+    }
+    const conn = this.conn;
+    const session = await conn.startSession({ mcpServers: [], cwd });
+    // ACP usage is cumulative within a session, and each look starts a new one.
+    this.cumulativeCost = 0;
     this.text = "";
-    const session = await this.conn.startSession({ mcpServers: [], cwd });
-    await this.conn.applyModel(model, session.configOptions);
+    await conn.applyModel(model, session.configOptions);
     let timer: NodeJS.Timeout | undefined;
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => reject(new Error(`vision helper timed out after ${this.opts.timeoutMs / 1000}s`)), this.opts.timeoutMs);
     });
     try {
-      await Promise.race([this.conn.prompt(`${PROMPT}\n${question}`, [png]), timeout]);
+      await Promise.race([conn.prompt(`${PROMPT}\n${question}`, [png]), timeout]);
     } catch (err) {
-      await this.conn.cancel().catch(() => undefined);
+      await conn.cancel().catch(() => undefined);
       throw err;
     } finally {
       clearTimeout(timer);
     }
-    return { text: redact(this.text.trim()), costUsd: Math.max(0, this.cumulativeCost - before) };
+    return { text: redact(this.text.trim()), costUsd: Math.max(0, this.cumulativeCost) };
   }
 
   async close(): Promise<void> {
+    this.closed = true;
     const conn = this.conn;
     this.conn = undefined;
     await conn?.close().catch(() => undefined);

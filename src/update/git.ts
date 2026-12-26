@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { compareVersions, isStable } from "./semver.js";
 import type { RollbackRecord } from "./state.js";
@@ -27,6 +27,10 @@ export function gitInstaller({ root, current, run, settings }: GitOptions): Inst
     return res.stdout.trim();
   };
   const versionAt = async (ref: string): Promise<string> => (JSON.parse(await git(["show", `${ref}:package.json`])) as { version: string }).version;
+
+  async function requireCleanCheckout(): Promise<void> {
+    if ((await git(["status", "--porcelain", "--untracked-files=no"])) !== "") throw new UpdateError("the checkout has local changes; commit or stash them first");
+  }
 
   async function resolveTarget(): Promise<UpdateTarget | undefined> {
     if (settings.pin) return { ref: settings.pin, version: await versionAt(settings.pin) };
@@ -68,11 +72,12 @@ export function gitInstaller({ root, current, run, settings }: GitOptions): Inst
 
     async prepare(target): Promise<PreparedUpdate> {
       if ((await run("pnpm", ["--version"], { cwd: root })).code !== 0) throw new UpdateError(PNPM_MISSING);
-      if ((await git(["status", "--porcelain", "--untracked-files=no"])) !== "") throw new UpdateError("the checkout has local changes; commit or stash them first");
+      await requireCleanCheckout();
       if ((await run("git", ["merge-base", "--is-ancestor", "HEAD", target.ref], { cwd: root })).code !== 0) throw new UpdateError(`${target.ref} is not a fast-forward of this checkout`);
       await verifyTag(target.ref);
 
-      rmSync(stageRoot, { recursive: true, force: true });
+      // A failed or deferred build must leave the last confirmed rollback available.
+      rmSync(stage, { recursive: true, force: true });
       mkdirSync(stageRoot, { recursive: true });
       await run("git", ["worktree", "prune"], { cwd: root });
       await git(["worktree", "add", "--detach", stage, target.ref]);
@@ -95,23 +100,25 @@ export function gitInstaller({ root, current, run, settings }: GitOptions): Inst
       return {
         discard,
         async swap(): Promise<RollbackRecord> {
+          await requireCleanCheckout();
           const head = await git(["rev-parse", "HEAD"]);
-          rmSync(previous, { recursive: true, force: true });
-          mkdirSync(previous, { recursive: true });
+          const outgoing = mkdtempSync(join(stage, ".outgoing-"));
           await git(["merge", "--ff-only", target.ref]);
           const record: RollbackRecord = { kind: "git", root, previous: head, from: current, to: target.version };
           try {
             for (const dir of BUILD_DIRS) {
-              if (existsSync(join(root, dir))) renameSync(join(root, dir), join(previous, dir));
+              if (existsSync(join(root, dir))) renameSync(join(root, dir), join(outgoing, dir));
               renameSync(join(stage, dir), join(root, dir));
             }
+            rmSync(previous, { recursive: true, force: true });
+            renameSync(outgoing, previous);
           } catch (err) {
             for (const dir of BUILD_DIRS) {
-              if (!existsSync(join(previous, dir))) continue;
+              if (!existsSync(join(outgoing, dir))) continue;
               rmSync(join(root, dir), { recursive: true, force: true });
-              renameSync(join(previous, dir), join(root, dir));
+              renameSync(join(outgoing, dir), join(root, dir));
             }
-            await git(["reset", "--hard", head]);
+            await git(["reset", "--keep", head]);
             throw err;
           }
           return record;
@@ -121,11 +128,13 @@ export function gitInstaller({ root, current, run, settings }: GitOptions): Inst
 
     async restore(record): Promise<void> {
       if (!BUILD_DIRS.every((dir) => existsSync(join(previous, dir)))) throw new UpdateError("the previous build is no longer on disk, so it cannot be restored");
+      await requireCleanCheckout();
+      // Let Git reject untracked path conflicts before replacing either build directory.
+      await git(["reset", "--keep", record.previous]);
       for (const dir of BUILD_DIRS) {
         rmSync(join(root, dir), { recursive: true, force: true });
         renameSync(join(previous, dir), join(root, dir));
       }
-      await git(["reset", "--hard", record.previous]);
     },
   };
 }

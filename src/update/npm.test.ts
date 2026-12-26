@@ -6,8 +6,9 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { paths as makePaths, type Paths } from "../config/paths.js";
 import { runExec } from "../util/exec.js";
 import { npmInstaller } from "./npm.js";
+import { readUpdateState, writeUpdateState } from "./state.js";
 import type { Run, UpdateSettings } from "./types.js";
-import { detectInstall, runUpdate } from "./updater.js";
+import { confirmBoot, detectInstall, guardBoot, MAX_BOOT_ATTEMPTS, rollbackLastUpdate, runUpdate } from "./updater.js";
 
 const TARBALL = "tarball bytes";
 const integrity = (bytes: string): string => `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
@@ -106,6 +107,32 @@ describe("detectInstall", () => {
     expect(detectInstall(at("usr", "lib", "node_modules", "penny-cua")).kind).toBe("npm");
     expect(detectInstall(at("project", "node_modules", "penny-cua")).kind).toBe("unknown");
     expect(detectInstall(at(".npm", "_npx", "3f2a", "node_modules", "penny-cua")).kind).toBe("unknown");
+  });
+});
+
+describe("installations sharing a Penny home", () => {
+  function otherBackup() {
+    const previous = join(dir, "backup");
+    mkdirSync(previous);
+    writeFileSync(join(previous, "version.txt"), "0.9.0");
+    return { kind: "npm" as const, root: join(dir, "other-prefix"), previous, from: "0.9.0", to: "1.0.0" };
+  }
+
+  it("does not replace this package with another prefix's rollback copy", async () => {
+    const lastRollback = otherBackup();
+    writeUpdateState(paths.home, { lastRollback });
+    await expect(rollbackLastUpdate(installer(), paths)).rejects.toThrow(/different installation/);
+    expect(readFileSync(join(root, "version.txt"), "utf8")).toBe("1.0.0");
+    expect(readUpdateState(paths.home).lastRollback).toEqual(lastRollback);
+  });
+
+  it("does not trigger crash recovery or confirm a boot for another prefix", async () => {
+    const pending = { record: otherBackup(), attempts: MAX_BOOT_ATTEMPTS };
+    writeUpdateState(paths.home, { pending });
+    expect(await guardBoot(installer(), paths)).toBe(false);
+    confirmBoot(paths, installer);
+    expect(readUpdateState(paths.home).pending).toEqual(pending);
+    expect(readFileSync(join(root, "version.txt"), "utf8")).toBe("1.0.0");
   });
 });
 

@@ -145,3 +145,29 @@ describe("builtin tools", () => {
     expect(progress).toEqual(["logged in"]);
   });
 });
+
+describe("finish_task structured output", () => {
+  it("preserves JSON-looking text for a nullable string schema", async () => {
+    const { get, finished } = setup({ prompt: "p", outputSchema: { type: ["string", "null"] } });
+    const data = '  {"a":1}  ';
+    await get("finish_task").handler({ outcome: "success", summary: "done", data });
+    expect(finished[0]?.data).toBe(data);
+  });
+
+  it.each(["enum", "const"])("accepts reordered object keys in %s without ignoring array order", async (keyword) => {
+    const expected = { rows: [{ a: 1, b: 2 }, 3] };
+    const { get, finished } = setup({ prompt: "p", outputSchema: { [keyword]: keyword === "enum" ? [expected] : expected } });
+    const finish = (rows: unknown[]) => get("finish_task").handler({ outcome: "success", summary: "done", data: { rows } });
+    expect((await finish([3, { b: 2, a: 1 }])).isError).toBe(true);
+    await finish([{ b: 2, a: 1 }, 3]);
+    expect(finished[0]?.data).toEqual(expected);
+  });
+
+  it("requires actual input fields even if their names are inherited", async () => {
+    const { get, finished } = setup({ prompt: "p", outputSchema: { required: ["constructor"], properties: { toString: { type: "string" } } } });
+    const result = await get("finish_task").handler({ outcome: "success", summary: "done", data: {} });
+    expect(result.content[0]?.text).toContain("$.constructor: required");
+    await get("finish_task").handler({ outcome: "success", summary: "done", data: { constructor: "factory" } });
+    expect(finished).toHaveLength(1);
+  });
+});

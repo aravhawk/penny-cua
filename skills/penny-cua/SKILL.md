@@ -5,7 +5,7 @@ description: Hand browser and desktop work to a penny-cua server through its MCP
 
 # penny-cua: delegate computer-use tasks
 
-penny-cua runs a cheap ACP agent against a real Chromium (and optionally the desktop) on the user's machine. You describe the job, it does the clicking, and you get back structured JSON, artifacts and the exact cost. Secrets stay in its vault; you never see them.
+penny-cua runs a cheap ACP agent against a real Chromium (and optionally the desktop) on the user's machine. You describe the job, it does the clicking, and you get back structured JSON, artifacts and usage data. Secrets stay in its vault; you never see them.
 
 ## Before you start
 
@@ -70,7 +70,7 @@ Each response leads with `needs_answer` when a question is open. It also has `ne
 
 ## Answering questions
 
-`needs_answer` contains `question_id`, `kind`, `prompt`, and may contain `options`, `payment`, `screenshot_artifact_id` and `expires_at`. Reply with `answer_question({"task_id": "task_k3j9x0a1b2c3", "question_id": "q_8f2", "value": "481920"})`.
+`needs_answer` contains `question_id`, `kind`, `prompt` and `expires_at`. It may include `options`, `payment` and `screenshot_artifact_id`. Use `id` as `task_id` and `needs_answer.question_id` as `question_id`. Reply once per open question, for example `answer_question({"task_id": "task_k3j9x0a1b2c3", "question_id": "q_8f2", "value": "481920"})`.
 
 | kind | value | Who decides |
 | --- | --- | --- |
@@ -80,7 +80,7 @@ Each response leads with `needs_answer` when a question is open. It also has `ne
 | `text` | free text | Missing information. Answer from context if you know it, otherwise ask the user. |
 | `payment` | `approved` or `denied` | Only the user decides, in the Link app. See the next section. |
 
-Relay only what a real person told you or what the user's request clearly implies. Questions expire after `limits.questionTimeoutSec` (default 14400 s, 4 h). After that the agent continues without the answer or fails; the browser stays open, so `resumeFrom` with the answer picks up on the same page.
+Relay only what a real person told you or what the user's request clearly implies. Questions expire after `limits.questionTimeoutSec` (default 14400 s, 4 h). If a question expires, check the current task before continuing. Never log a code or put it in a new task prompt.
 
 ## Payments (Stripe Link)
 
@@ -99,7 +99,7 @@ Link's limits are $500 per payment and $500 a day, for US and Canadian accounts 
 - `result.outcome` is `success`, `partial` or `failure`. A `partial` outcome still has status `succeeded`, so always check `outcome`.
 - `result.summary` is 1-3 sentences, and `result.data` holds the structured data. penny-cua rejects a `success` whose `data` fails `outputSchema` a few times before it accepts it with a warning, so validate `data` yourself before you rely on it.
 - `get_artifacts({"task_id": "task_k3j9x0a1b2c3", "include_data": true})` inlines small text/JSON artifacts (up to 32 KB each) and up to 4 screenshots (up to 1 MB each). Anything else has a `resource_uri` (`penny://tasks/{id}/artifacts/{artifactId}`) that you read as an MCP resource.
-- `usage.cost_usd` and `usage.total_tokens` show what the task cost. Report the cost when the user cares about spend.
+- Report `usage.cost_usd` with `usage.cost_source`. Label `agent` as agent-reported and `estimated` as an estimate. For `unknown`, report that cost is unavailable even if the amount is zero. Dollar caps cannot be enforced without a cost signal.
 
 ## Failure handling
 

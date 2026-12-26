@@ -104,6 +104,7 @@ async function attempt(call: UpstreamCall, name: string, args: Record<string, un
 
 async function snapshot(call: UpstreamCall): Promise<string> {
   const result = await call("agent_browser_snapshot", { interactive: true, compact: true });
+  if (result.isError) throw new Error(resultText(result).slice(0, 300) || "snapshot failed");
   return compactSnapshot(resultText(result));
 }
 

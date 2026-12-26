@@ -176,7 +176,8 @@ export interface SchedulerOptions {
 interface Armed {
   entry: CronEntry;
   spec: CronSpec;
-  lastFiredKey?: string;
+  /** One date per minute of the day, so a repeated hour cannot replay earlier runs. */
+  firedOn: Map<number, number>;
 }
 
 /**
@@ -200,7 +201,7 @@ export class Scheduler {
       if (!entry.enabled) continue;
       try {
         zonedParts(new Date(), entry.timezone);
-        this.armed.push({ entry, spec: parseCron(entry.cron) });
+        this.armed.push({ entry, spec: parseCron(entry.cron), firedOn: new Map() });
       } catch (err) {
         this.opts.logger.error("skipping cron entry", { name: entry.name, error: errorMessage(err) });
       }
@@ -221,9 +222,10 @@ export class Scheduler {
     for (const armed of this.armed) {
       const parts = zonedParts(minute, armed.entry.timezone);
       if (!matchesParts(armed.spec, parts)) continue;
-      const key = `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}`;
-      if (armed.lastFiredKey === key) continue;
-      armed.lastFiredKey = key;
+      const slot = parts.hour * 60 + parts.minute;
+      const day = Date.UTC(parts.year, parts.month - 1, parts.day);
+      if (armed.firedOn.get(slot) === day) continue;
+      armed.firedOn.set(slot, day);
       const { prompt, ...rest } = armed.entry.task;
       const spec = { ...rest, prompt, metadata: { ...(rest["metadata"] as Record<string, unknown> | undefined), cron: armed.entry.name } } as TaskSpec;
       this.opts.submit(spec, { name: armed.entry.name, scheduledFor: minute }).catch((err: unknown) => {

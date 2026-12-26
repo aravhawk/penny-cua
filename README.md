@@ -8,11 +8,11 @@ Hand browser and desktop tasks from an expensive agent to a cheap one that does 
 Frontier agents are poor value for clicking through forty web pages. penny-cua is the handoff target: an
 [Agent Client Protocol](https://agentclientprotocol.com) client that runs any ACP agent (Command Code with DeepSeek by default) against a real
 Chromium through [agent-browser](https://github.com/vercel-labs/agent-browser), and optionally the desktop through
-[agent-desktop](https://github.com/vercel-labs/agent-desktop). The caller gets structured JSON, artifacts and the exact cost back. It runs on a Raspberry Pi 5.
+[agent-desktop](https://github.com/vercel-labs/agent-desktop). The caller gets structured JSON, artifacts and usage with a cost source. It runs on a Raspberry Pi 5.
 
 ## Why
 
-* **Cheap.** The agent reads accessibility snapshots (`@e12 [button] "Checkout"`); a small annotated screenshot comes only when a page needs one, and caps on steps, time and spend are enforced by penny-cua, not by the model.
+* **Cheap.** The agent reads accessibility snapshots (`@e12 [button] "Checkout"`); a small annotated screenshot comes only when a page needs one, and penny-cua limits steps and time. Dollar caps require metered usage.
 * **Secrets stay out of the model.** The agent asks for `fill_secret(secret_id, field)`; the daemon decrypts the vault entry and types it. Values are scrubbed from everything the agent can read, including what a page echoes back.
 * **It asks instead of getting stuck.** An SMS code, a "tap Yes on your phone" prompt, a captcha it can't solve or a purchase pauses the task with a typed question for you or the calling agent, then resumes where it stopped.
 
@@ -52,14 +52,17 @@ penny-cua token create my-agent --scopes tasks   # printed once, stored hashed
 
 Or let the host launch it: `{"command": "npx", "args": ["-y", "penny-cua", "serve", "--stdio"]}`. The tools are `start_task`, `get_task`, `wait_task`,
 `send_message`, `cancel_task`, `list_tasks`, `get_artifacts` and `answer_question`, plus `vault_list`, `vault_show`, `vault_add`, `vault_update`
-and `vault_remove` for tokens with the `vault:read`/`vault:write` scopes. A paused task shows up like this:
+and `vault_remove` for tokens with the `vault:read`/`vault:write` scopes. A paused MCP task includes these fields.
 
 ```json
-{ "task_id": "task_k3j9x0a1b2c3", "status": "waiting_input",
-  "question": { "id": "q_8f2", "kind": "code", "prompt": "GitHub texted a 6-digit code to the number ending 42. What is it?" } }
+{
+  "needs_answer": { "question_id": "q1", "kind": "code", "prompt": "Enter the SMS code", "expires_at": "2030-01-01T00:00:00.000Z" },
+  "id": "task_example",
+  "status": "waiting_input"
+}
 ```
 
-Reply with `answer_question` and the same browser session carries on. Client configs for Claude, Cursor and others are in [docs/SERVER.md](docs/SERVER.md);
+Ask the user for the code, then call `answer_question` with `task_id` from `id`, `question_id` from `needs_answer.question_id` and the code as `value`. Resume `wait_task` on the same task. Client configs for Claude, Cursor and others are in [docs/SERVER.md](docs/SERVER.md);
 the delegation loop and webhooks are in [docs/HANDOFF.md](docs/HANDOFF.md).
 
 ## Agent skills
@@ -119,9 +122,9 @@ caps and off-peak scheduling are in [docs/AGENTS.md](docs/AGENTS.md).
 
 ## Cost
 
-Each task reports tokens and dollars. DeepSeek is cheaper outside 01:00-04:00 and 06:00-10:00 UTC on weekdays; `penny-cua offpeak` shows where you are, and `run --off-peak` can defer a task to the next window.
+Read MCP `usage.cost_usd` together with `usage.cost_source`. The agent can report a cost (`agent`), or penny-cua can estimate it from token pricing (`estimated`). With `unknown`, a zero means the cost is unavailable. Dollar caps cannot be enforced without a cost signal.
 
-The cheapest setup I know is Command Code's Go plan ($1 a month plus fees at the time of writing, about $10 of credit) with DeepSeek V4.1 Flash. This is not sponsored and I have no affiliation with Command Code.
+`penny-cua offpeak` shows the configured pricing windows. If your provider offers lower rates at those times, `run --off-peak` can defer a task to the next window.
 
 ## Running it
 

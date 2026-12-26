@@ -156,8 +156,9 @@ export function createWebhookSender(deps: WebhookDeps): WebhookSender {
   const resolveSecret = deps.resolveSecret ?? ((ref: SecretRef) => resolveSecretRef(ref));
 
   async function attempt(url: URL, body: string, headers: Record<string, string>): Promise<void> {
-    await assertCallbackUrlAllowed(url.href, { allowedHosts: config.allowedHosts, ...(config.url ? { trustedUrl: config.url } : {}), ...(deps.lookup ? { lookup: deps.lookup } : {}) });
     const res = await doFetch(url, { method: "POST", headers, body, redirect: "manual", signal: AbortSignal.timeout(config.timeoutMs) });
+    // Only the status matters. Don't hold a streaming response open across retries.
+    void res.body?.cancel().catch(() => undefined);
     if (res.status >= 200 && res.status < 300) return;
     if (res.status === 429 || res.status >= 500) throw new Error(`HTTP ${res.status}`);
     throw new PermanentFailure(`HTTP ${res.status}`);
@@ -167,9 +168,25 @@ export function createWebhookSender(deps: WebhookDeps): WebhookSender {
     async send(task, event, extra) {
       const target = task.spec.callbackUrl ?? config.url;
       if (!target) return;
+      const checkTarget = () => assertCallbackUrlAllowed(target, { allowedHosts: config.allowedHosts, trustedUrl: config.url, lookup: deps.lookup });
+
+      // The initial lookup and subsequent POSTs share one retry budget per delivery.
+      let retries = 0;
+      async function retry<T>(operation: () => Promise<T>): Promise<T> {
+        for (;;) {
+          try {
+            return await operation();
+          } catch (err) {
+            if (err instanceof PermanentFailure || err instanceof InvalidInputError || retries >= config.retries) throw err;
+            await sleep(Math.min(500 * 2 ** retries, 30_000));
+            retries++;
+          }
+        }
+      }
+
       let host = "callback";
       try {
-        const url = await assertCallbackUrlAllowed(target, { allowedHosts: config.allowedHosts, ...(config.url ? { trustedUrl: config.url } : {}), ...(deps.lookup ? { lookup: deps.lookup } : {}) });
+        const url = await retry(checkTarget);
         host = url.host;
         const taskCopy = structuredClone(task);
         delete taskCopy.spec.callbackSecret;
@@ -185,15 +202,7 @@ export function createWebhookSender(deps: WebhookDeps): WebhookSender {
           "x-penny-timestamp": timestamp,
           ...(secret ? { "x-penny-signature": signPayload(secret, timestamp, body) } : {}),
         };
-        for (let i = 0; ; i++) {
-          try {
-            await attempt(url, body, headers);
-            return;
-          } catch (err) {
-            if (err instanceof PermanentFailure || err instanceof InvalidInputError || i >= config.retries) throw err;
-            await sleep(Math.min(500 * 2 ** i, 30_000));
-          }
-        }
+        await retry(async () => attempt(await checkTarget(), body, headers));
       } catch (err) {
         logger.warn("webhook delivery failed", { host, event, task: task.id, error: errorMessage(err) });
       }

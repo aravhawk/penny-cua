@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { configSchema } from "../../config/schema.js";
 import { EMPTY_USAGE, type Answer, type Question, type Task } from "../../types.js";
 import { silentLogger } from "../../util/logger.js";
+import { DiscordNotifier } from "./discord.js";
 import { createNotifiers } from "./index.js";
 
 const WEBHOOK = "https://discord.com/api/webhooks/1/SECRET-WEBHOOK-TOKEN";
@@ -93,11 +94,47 @@ describe("DiscordNotifier", () => {
     await notifier.stop();
   });
 
+  it("ignores messages sent between the last poll and the question", async () => {
+    const { dc, notifier, answers } = await setup({}, [], [msg("900", "earlier")]);
+    try {
+      await until(() => dc.gets.length >= 1);
+      await notifier.notifyQuestion(task, question());
+      dc.responses.push([msg("1001", "Work"), msg("999", "Personal")]);
+      await until(() => answers.length === 1);
+      expect(answers[0]?.answer.value).toBe("Work");
+    } finally {
+      await notifier.stop();
+    }
+  });
+
+  it("retries a failed token lookup and accepts a reply posted during recovery", async () => {
+    const dc = fakeDiscord();
+    let attempts = 0;
+    const notifier = new DiscordNotifier({ webhookUrl: WEBHOOK, botToken: { vault: "bot" }, channelId: "55", allowedUserIds: [] }, {
+      fetch: dc.fetchImpl, logger: silentLogger, sleep: sleepFast,
+      resolveSecret: async (ref) => {
+        if (typeof ref === "string") return ref;
+        if (++attempts === 1) throw new Error("vault unavailable");
+        return "bot-token";
+      },
+    });
+    const answer = vi.fn();
+    await notifier.start(answer);
+    try {
+      await notifier.notifyQuestion(task, question());
+      dc.responses.push([msg("1001", "Work", { message_reference: { message_id: "1000" } })]);
+      await until(() => answer.mock.calls.length === 1);
+      expect(answer).toHaveBeenCalledWith("task_1", "q1", { value: "Work", by: "discord:u1" });
+    } finally {
+      await notifier.stop();
+    }
+  });
+
   it("accepts a plain message when one question is open, but ignores bots and strangers", async () => {
     const { dc, notifier, answers } = await setup();
     await until(() => dc.gets.length >= 1);
     await notifier.notifyQuestion(task, question({ kind: "code", options: undefined, prompt: "Code?" }));
-    dc.responses.push([msg("1", "111111", { author: { id: "bot", bot: true } }), msg("2", "222222", { author: { id: "stranger" } }), msg("3", "333333")]);
+    dc.responses.push([msg("1001", "111111", { author: { id: "bot", bot: true } }), msg("1002", "222222", { author: { id: "stranger" } }), msg("1003", "333333")]);
     await until(() => answers.length === 1);
     expect(answers[0]?.answer).toEqual({ value: "333333", by: "discord:u1" });
     await notifier.stop();
@@ -108,10 +145,10 @@ describe("DiscordNotifier", () => {
     await until(() => dc.gets.length >= 1);
     await notifier.notifyQuestion(task, question({ id: "qa", kind: "text", options: undefined }));
     await notifier.notifyQuestion(task, question({ id: "qb", kind: "text", options: undefined }));
-    dc.responses.push([msg("7", "hello")]);
+    dc.responses.push([msg("1002", "hello")]);
     await until(() => dc.gets.length >= 3);
     expect(answers).toHaveLength(0);
-    dc.responses.push([msg("8", "to b", { message_reference: { message_id: "1001" } })]);
+    dc.responses.push([msg("1003", "to b", { message_reference: { message_id: "1001" } })]);
     await until(() => answers.length === 1);
     expect(answers[0]?.questionId).toBe("qb");
     await notifier.stop();
@@ -121,7 +158,7 @@ describe("DiscordNotifier", () => {
     const { dc, notifier, answers } = await setup({ allowedUserIds: [] });
     await until(() => dc.gets.length >= 1);
     await notifier.notifyQuestion(task, question({ kind: "text", options: undefined }));
-    dc.responses.push([msg("9", "hi", { author: { id: "anyone" } })]);
+    dc.responses.push([msg("1001", "hi", { author: { id: "anyone" } })]);
     await until(() => answers.length === 1);
     expect(answers[0]?.answer.by).toBe("discord:anyone");
     await notifier.stop();

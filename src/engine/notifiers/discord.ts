@@ -97,21 +97,24 @@ export class DiscordNotifier implements Notifier {
 
   private async poll(onAnswer: OnAnswer, signal: AbortSignal): Promise<void> {
     const sleep = this.deps.sleep ?? defaultSleep;
-    const token = this.cfg.botToken ? await this.deps.resolveSecret(this.cfg.botToken) : undefined;
-    if (!token) return;
+    if (!this.cfg.botToken) return;
+    let token: string | undefined;
     let lastId: string | undefined;
-    let primed = false;
     while (!signal.aborted) {
       let waitMs = this.pending.size > 0 ? BUSY_POLL_MS : IDLE_POLL_MS;
       try {
-        const messages = await this.fetchMessages(token, primed ? lastId : undefined, primed ? 50 : 1, signal);
+        if (!token) token = await this.deps.resolveSecret(this.cfg.botToken).catch(() => undefined);
+        if (signal.aborted) return;
+        if (!token) throw new Error("discord bot token is unavailable");
+        // A question can already have replies by the time the first poll succeeds.
+        const limit = lastId === undefined && this.pending.size === 0 ? 1 : 50;
+        const messages = await this.fetchMessages(token, lastId, limit, signal);
         waitMs = messages.retryAfterMs ?? waitMs;
         const ordered = [...messages.items].sort((a, b) => compareIds(a.id, b.id));
         for (const msg of ordered) {
           if (lastId === undefined || compareIds(msg.id, lastId) > 0) lastId = msg.id;
-          if (primed) await this.handle(msg, onAnswer).catch((err: unknown) => this.deps.logger.warn("discord message failed", { error: errorMessage(err) }));
+          await this.handle(msg, onAnswer).catch((err: unknown) => this.deps.logger.warn("discord message failed", { error: errorMessage(err) }));
         }
-        primed = true;
       } catch (err) {
         if (signal.aborted) return;
         this.deps.logger.warn("discord polling failed", { error: errorMessage(err) });
@@ -144,6 +147,8 @@ export class DiscordNotifier implements Notifier {
     const ref = msg.message_reference?.message_id;
     const target = ref ? open.find((p) => p.messageId === ref) : open.length === 1 ? open[0] : undefined;
     if (!target) return;
+    // A poll may include unrelated chat from before the question was posted.
+    if (!ref && (!target.messageId || compareIds(msg.id, target.messageId) <= 0)) return;
     const value = parseTextAnswer(target.question, msg.content);
     if (value === undefined) return;
     await onAnswer(target.taskId, target.questionId, { value, by: `discord:${msg.author.id}` });
