@@ -36,7 +36,8 @@ function text(value: string, isError = false): ToolResult {
 
 /** Agents often pass the result as a JSON string; a string that parses to an object or array is the object or array. Only a schema that asks for a string keeps it as text. */
 function coerceData(data: unknown, schema: Record<string, unknown> | undefined): unknown {
-  if (typeof data !== "string" || schema?.["type"] === "string") return data;
+  const type = schema?.["type"];
+  if (typeof data !== "string" || type === "string" || (Array.isArray(type) && type.includes("string"))) return data;
   const trimmed = data.trim();
   if (!/^[[{]/.test(trimmed)) return data;
   try {

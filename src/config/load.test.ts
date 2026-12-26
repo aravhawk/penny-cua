@@ -199,3 +199,49 @@ describe("saveConfigValue", () => {
     expect(read()).toEqual({ server: { port: "abc" } });
   });
 });
+
+describe("repairing array settings", () => {
+  it("replaces a single invalid flag and preserves its neighbours", () => {
+    writeFileSync(file, JSON.stringify({ browser: { args: ["--first", 42, "--last"] } }));
+    expect(saveConfigText(file, ["browser", "args", "1"], "--middle")).toEqual([]);
+    expect(loadConfig({ file }).config.browser.args).toEqual(["--first", "--middle", "--last"]);
+  });
+
+  it("keeps valid flags when ignoring or removing multiple bad entries", () => {
+    writeFileSync(file, JSON.stringify({ browser: { args: [1, "--first", 2, "--last"] } }));
+    const { issues, config } = loadConfigLenient({ file });
+    expect(config.browser.args).toEqual(["--first", "--last"]);
+    expect(issues).toHaveLength(2);
+    for (const issue of issues ?? []) expect(saveConfigValue(file, issue.path, undefined)).toEqual([]);
+    expect(loadConfig({ file }).config.browser.args).toEqual(["--first", "--last"]);
+  });
+
+  it("repairs a field inside a scheduled task without replacing the schedule", () => {
+    const good = { name: "one", cron: "0 1 * * *", task: { prompt: "check status" } };
+    const bad = { ...good, name: "two", task: { prompt: 12 } };
+    writeFileSync(file, JSON.stringify({ schedule: { cron: [bad, good] } }));
+    const { issues, config } = loadConfigLenient({ file });
+    expect(config.schedule.cron.map((entry) => entry.name)).toEqual(["one"]);
+    expect(issues?.map((i) => i.path)).toEqual([["schedule", "cron", "0", "task", "prompt"]]);
+    expect(saveConfigText(file, issues![0]!.path, "check again")).toEqual([]);
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ schedule: { cron: [{ ...bad, task: { prompt: "check again" } }, good] } });
+  });
+
+  it("ignores a broken job only once even when several fields are missing", () => {
+    const good = { name: "one", cron: "0 1 * * *", task: { prompt: "check status" } };
+    writeFileSync(file, JSON.stringify({ schedule: { cron: [{}, good] } }));
+    const { issues, config } = loadConfigLenient({ file });
+    expect(issues).toHaveLength(3);
+    expect(config.schedule.cron).toMatchObject([good]);
+  });
+
+  it("can repair index 1 while index 10 is still invalid", () => {
+    const args: unknown[] = Array(11).fill("--ok");
+    args[1] = 1;
+    args[10] = 10;
+    writeFileSync(file, JSON.stringify({ browser: { args } }));
+    expect(saveConfigText(file, ["browser", "args", "1"], "--fixed")).toEqual([]);
+    args[1] = "--fixed";
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ browser: { args } });
+  });
+});

@@ -31,3 +31,18 @@ describe("png", () => {
     expect(downscalePng(Buffer.from("not a png"), 512)).toBeUndefined();
   });
 });
+
+describe("screenshot edges", () => {
+  it.each([[1024, 769], [769, 1024]])("keeps the far edge of a %ix%i screenshot when the short side rounds down", (width, height) => {
+    const data = Buffer.alloc(width * height * 4);
+    data.fill(255, data.length - 4);
+    const scaled = downscalePng(encodePng({ width, height, data }), 256)!;
+    expect(decodePng(scaled.png)!.data.at(-1)).toBeGreaterThan(0);
+  });
+
+  it("declines a short image header instead of throwing while reading its dimensions", () => {
+    const png = encodePng({ width: 1, height: 1, data: Buffer.alloc(4) });
+    png.writeUInt32BE(4, 8);
+    expect(decodePng(png)).toBeUndefined();
+  });
+});

@@ -68,3 +68,11 @@ describe("nameOfRef with a CSS selector", () => {
     expect(nameOfRef(snapshot, "@e2")).toBe("Place order");
   });
 });
+
+it("does not treat element errors separated by a different failure as consecutive", () => {
+  const t = new StuckTracker();
+  const missing = { isError: true, text: "unknown ref" };
+  t.record("click @e1", "page", missing);
+  t.record("press Enter", "page", { isError: true, text: "navigation timed out" });
+  expect(t.record("click @e2", "page", missing)).toBeUndefined();
+});

@@ -64,13 +64,14 @@ function describeDesktop(caps: DesktopCapabilities): string {
 /** Compose the first prompt of a task: skills, then the task-specific section last. */
 export function buildPrompt(input: PromptInput): string {
   const { spec, limits } = input;
-  const includeDesktop = input.desktop?.available ?? spec.desktop === true;
+  const includeDesktop = spec.desktop !== false && (input.desktop?.available ?? spec.desktop === true);
   const skills = loadSkills({ builtinDir: input.builtinSkillsDir, userDir: input.skillsDir, includeDesktop, toolNames: input.toolNames });
 
   const task: string[] = ["# Task", spec.prompt.trim()];
   if (spec.startUrl) task.push(`Start at: ${spec.startUrl}`);
   if (spec.allowedDomains?.length) task.push(`You may only visit: ${spec.allowedDomains.join(", ")}`);
-  const limitParts = [`at most ${limits.maxSteps} tool calls`, `${Math.round(limits.timeoutSec / 60)} min wall clock`];
+  const duration = limits.timeoutSec % 60 === 0 ? `${limits.timeoutSec / 60} min` : `${limits.timeoutSec} sec`;
+  const limitParts = [`at most ${limits.maxSteps} tool calls`, `${duration} wall clock`];
   if (limits.budgetUsd !== undefined) limitParts.push(`$${limits.budgetUsd} budget`);
   task.push(`Limits (enforced, the run is stopped when exceeded): ${limitParts.join(", ")}. Finish early.`);
   if (spec.outputSchema) task.push(`When you finish with success, \`data\` must match this JSON Schema:\n${JSON.stringify(spec.outputSchema)}`);
