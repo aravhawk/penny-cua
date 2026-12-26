@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, unlinkSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, rmdirSync, unlinkSync } from "node:fs";
 import { createServer, request, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { connect } from "node:net";
 import { dirname, join } from "node:path";
@@ -38,15 +38,19 @@ const MAX_BODY = 1_048_576;
 export function daemonRunning(runDir: string): Promise<boolean> {
   const socket = controlSocketPath(runDir);
   if (!existsSync(socket)) return Promise.resolve(false);
+  return probeSocket(socket).then((state) => state === "live");
+}
+
+function probeSocket(socket: string): Promise<"live" | "stale" | "unknown"> {
   return new Promise((resolve) => {
     const probe = connect(socket);
-    const done = (alive: boolean): void => {
+    const done = (state: "live" | "stale" | "unknown"): void => {
       probe.destroy();
-      resolve(alive);
+      resolve(state);
     };
-    probe.setTimeout(1000, () => done(false));
-    probe.once("connect", () => done(true));
-    probe.once("error", () => done(false));
+    probe.setTimeout(1000, () => done("unknown"));
+    probe.once("connect", () => done("live"));
+    probe.once("error", (err: NodeJS.ErrnoException) => done(err.code === "ECONNREFUSED" || err.code === "ENOENT" ? "stale" : "unknown"));
   });
 }
 
@@ -60,8 +64,28 @@ export function daemonRunning(runDir: string): Promise<boolean> {
  */
 export async function startControlServer(engine: Engine, runDir: string, logger: Logger): Promise<ControlServer> {
   const socket = controlSocketPath(runDir);
-  if (await daemonRunning(runDir)) throw new EngineBusyError(dirname(runDir));
-  if (existsSync(socket)) unlinkSync(socket);
+  // On a fresh directory let listen arbitrate. Only remove the stale socket we actually probed.
+  const prior = lstatSync(socket, { throwIfNoEntry: false, bigint: true });
+  if (prior) {
+    if (!prior.isSocket() || (await probeSocket(socket)) !== "stale") throw new EngineBusyError(dirname(runDir));
+    // Serialize the identity check and unlink across processes recovering the same socket.
+    const claim = `${socket}.recover-${prior.ino}-${prior.ctimeNs}`;
+    try {
+      mkdirSync(claim, { mode: 0o700 });
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "EEXIST") throw new EngineBusyError(dirname(runDir));
+      throw err;
+    }
+    try {
+      const current = lstatSync(socket, { throwIfNoEntry: false, bigint: true });
+      if (current) {
+        if (current.dev !== prior.dev || current.ino !== prior.ino || current.ctimeNs !== prior.ctimeNs) throw new EngineBusyError(dirname(runDir));
+        unlinkSync(socket);
+      }
+    } finally {
+      rmdirSync(claim);
+    }
+  }
 
   const handle = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const url = new URL(req.url ?? "/", "http://control");
@@ -107,15 +131,18 @@ export async function startControlServer(engine: Engine, runDir: string, logger:
     server.once("error", (err: NodeJS.ErrnoException) => reject(err.code === "EADDRINUSE" ? new EngineBusyError(dirname(runDir)) : err));
     server.listen(socket, () => resolve());
   });
-  chmodSync(socket, 0o600);
+  try {
+    chmodSync(socket, 0o600);
+  } catch (err) {
+    server.close();
+    throw err;
+  }
   return {
     close: () =>
       new Promise<void>((resolve) => {
         server.closeAllConnections();
-        server.close(() => {
-          if (existsSync(socket)) unlinkSync(socket);
-          resolve();
-        });
+        // Node unlinks its Unix socket on close. The pathname may already belong to a successor.
+        server.close(() => resolve());
       }),
   };
 }

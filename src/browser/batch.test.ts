@@ -29,6 +29,28 @@ function fake(over: Record<string, (args: Record<string, unknown>) => CallToolRe
 }
 
 describe("runBatch", () => {
+  it("keeps the last good snapshot if refreshing after an action returns a tool error", async () => {
+    const memory = { last: FORM, url: "http://site/" };
+    const call: UpstreamCall = async (name) => name === "agent_browser_snapshot" ? fail("page unavailable") : ok("ok");
+    const { ran, result } = await runBatch({ actions: [{ do: "press", value: "Enter" }] }, call, memory);
+    expect(ran).toBe(1);
+    expect(result.content).toEqual([{ type: "text", text: "Ran 1 actions.\n(no snapshot: page unavailable)" }]);
+    expect(memory).toEqual({ last: FORM, url: "http://site/" });
+  });
+
+  it("stops before filling or submitting by ref when the initial snapshot reports an error", async () => {
+    const calls: string[] = [];
+    const call: UpstreamCall = async (name) => {
+      calls.push(name);
+      return name === "agent_browser_snapshot" ? fail("page unavailable") : ok("ok");
+    };
+    const { ran, result } = await runFillForm({ fields: { "@e3": "Ann" }, submit: "@e2" }, call, {});
+    expect(calls).toEqual(["agent_browser_snapshot"]);
+    expect(ran).toBe(0);
+    expect(result.isError).toBe(true);
+    expect(result.content).toEqual([{ type: "text", text: expect.stringContaining("page unavailable") }]);
+  });
+
   it("runs every action in order and answers with a single snapshot", async () => {
     const { call, log } = fake();
     const memory: SnapshotMemory = {};

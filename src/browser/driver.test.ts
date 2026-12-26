@@ -1,5 +1,28 @@
-import { describe, expect, it } from "vitest";
+import { ChildProcess, spawn } from "node:child_process";
+import type * as ChildProcessModule from "node:child_process";
+import { existsSync, writeFileSync } from "node:fs";
+import { PassThrough } from "node:stream";
+import { describe, expect, it, vi } from "vitest";
 import { AgentBrowserDriver } from "./driver.js";
+
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof ChildProcessModule>();
+  return { ...actual, spawn: vi.fn(actual.spawn) };
+});
+
+it("preserves snapshot text when a UTF-8 character spans stdout chunks", async () => {
+  const child = Object.assign(new ChildProcess(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
+  vi.mocked(spawn).mockReturnValueOnce(child);
+  const browser = new AgentBrowserDriver({ binary: { command: "agent-browser", args: [], source: "path" }, configFile: "c", env: {} });
+  const pending = browser.snapshot();
+  const text = '- button "Next →" [ref=e1]';
+  const bytes = Buffer.from(JSON.stringify({ content: [{ type: "text", text }] }));
+  const split = bytes.indexOf("→") + 1;
+  child.stdout.write(bytes.subarray(0, split));
+  child.stdout.end(bytes.subarray(split));
+  child.emit("close", 0);
+  await expect(pending).resolves.toBe(text);
+});
 
 function driver(): { driver: AgentBrowserDriver; calls: Array<{ tool: string; args: Record<string, unknown> }> } {
   const calls: Array<{ tool: string; args: Record<string, unknown> }> = [];
@@ -11,6 +34,24 @@ function driver(): { driver: AgentBrowserDriver; calls: Array<{ tool: string; ar
 }
 
 describe("AgentBrowserDriver secrets and screenshots", () => {
+  it("reads a screenshot too large for inline delivery and cleans up its private path", async () => {
+    let path = "";
+    const browser = new AgentBrowserDriver({
+      binary: { command: "agent-browser", args: [], source: "path" },
+      configFile: "c",
+      env: {},
+      exec: async (tool, args) => {
+        if (tool !== "agent_browser_screenshot") return { content: [] };
+        path = String(args["path"] ?? "");
+        if (path) writeFileSync(path, "large png");
+        return { content: [{ type: "text", text: path }] };
+      },
+    });
+    await expect(browser.screenshot()).resolves.toEqual(Buffer.from("large png"));
+    expect(path).toMatch(/\.png$/);
+    expect(existsSync(path)).toBe(false);
+  });
+
   it("tags the field it filled as secret, so the next screenshot blurs it", async () => {
     const d = driver();
     await d.driver.fill("@e4", "hunter2");
@@ -26,7 +67,8 @@ describe("AgentBrowserDriver secrets and screenshots", () => {
     expect(String(d.calls[0]?.args["script"])).toContain("input[type=password], [data-penny-secret]");
     expect(String(d.calls[0]?.args["script"])).toContain("blur(8px)");
     expect(String(d.calls[2]?.args["script"])).toContain("remove()");
-    expect(d.calls[1]?.args).toEqual({ annotate: true });
+    expect(d.calls[1]?.args).toEqual({ annotate: true, path: expect.stringMatching(/penny-shot-[^/]+\/capture\.png$/) });
+    expect(existsSync(String(d.calls[1]?.args["path"]))).toBe(false);
   });
 
   it("removes the blur even when the screenshot fails", async () => {

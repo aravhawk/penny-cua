@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync } from "node:fs";
 import { join, posix, resolve, sep } from "node:path";
 import { EMPTY_USAGE, isTerminal, type ArtifactRef, type Redactor, type Task, type TaskEvent, type TaskEventBody } from "../types.js";
 import { newId } from "../util/ids.js";
@@ -41,6 +41,20 @@ export interface NewArtifact {
 
 const EXECUTION_FILE = "execution.json";
 const TEXT_MIME = /^(text\/|application\/(json|xml|x-ndjson|yaml))/;
+
+/** A crash can leave a complete or partial record without its newline. Keep the next record separate. */
+function recordSeparator(file: string): string {
+  const size = statSync(file, { throwIfNoEntry: false })?.size;
+  if (!size) return "";
+  const fd = openSync(file, "r");
+  try {
+    const byte = Buffer.alloc(1);
+    readSync(fd, byte, 0, 1, size - 1);
+    return byte[0] === 10 ? "" : "\n";
+  } finally {
+    closeSync(fd);
+  }
+}
 
 export function safeFileName(name: string): string {
   const base = name.split(/[\\/]/).pop() ?? "artifact";
@@ -199,10 +213,12 @@ export class TaskStore {
   }
 
   appendEvent(taskId: string, body: TaskEventBody): TaskEvent {
+    const file = join(this.taskDir(taskId), "events.jsonl");
+    const separator = this.seqs.has(taskId) ? "" : recordSeparator(file);
     const seq = this.lastSeq(taskId) + 1;
     const event = this.redactor.redactValue({ ...body, seq, ts: nowIso(), taskId }) as TaskEvent;
     mkdirSync(this.taskDir(taskId), { recursive: true, mode: 0o700 });
-    appendFileSync(join(this.taskDir(taskId), "events.jsonl"), JSON.stringify(event) + "\n", { mode: 0o600 });
+    appendFileSync(file, separator + JSON.stringify(event) + "\n", { mode: 0o600 });
     this.seqs.set(taskId, seq);
     return event;
   }
@@ -211,9 +227,7 @@ export class TaskStore {
     const cached = this.seqs.get(taskId);
     if (cached !== undefined) return cached;
     const events = this.readEvents(taskId);
-    const seq = events.at(-1)?.seq ?? 0;
-    this.seqs.set(taskId, seq);
-    return seq;
+    return events.at(-1)?.seq ?? 0;
   }
 
   readEvents(taskId: string, afterSeq = 0): TaskEvent[] {
@@ -279,7 +293,8 @@ export class TaskStore {
   }
 
   private addRef(taskId: string, ref: ArtifactRef): ArtifactRef {
-    appendFileSync(join(this.taskDir(taskId), "artifacts", "index.jsonl"), JSON.stringify(ref) + "\n", { mode: 0o600 });
+    const file = join(this.taskDir(taskId), "artifacts", "index.jsonl");
+    appendFileSync(file, recordSeparator(file) + JSON.stringify(ref) + "\n", { mode: 0o600 });
     return ref;
   }
 
