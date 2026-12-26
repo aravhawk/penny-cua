@@ -12,6 +12,7 @@ import { EMPTY_USAGE, isTerminal } from "../../src/types.js";
 import type { Answer, ArtifactRef, Engine, Question, SecretInput, SecretPreview, SecretKind, Task, TaskEvent, TaskEventBody, TaskFilter, TaskResult, TaskSpec, Vault } from "../../src/types.js";
 import { TokenStore, type Scope } from "../../src/server/auth/tokens.js";
 import { AuditLog } from "../../src/server/auth/audit.js";
+import type { McpTaskView } from "../../src/server/mcp.js";
 import { startServer, type RunningServer } from "../../src/server/http.js";
 
 /** In-memory Engine for server tests. */
@@ -273,16 +274,9 @@ export function textOf(result: object): string {
   return content.find((c) => c.type === "text")?.text ?? "";
 }
 
-export interface TaskJson {
-  id: string;
-  status: string;
-  next: string;
-  needs_answer?: { question_id: string; kind: string; prompt: string; options?: string[] };
-  result?: { outcome: string; summary: string; data?: unknown; artifactIds: string[] };
-  error?: string;
+type TaskJson = McpTaskView & {
   events?: Array<{ seq: number; type: string; text?: string }>;
-  [key: string]: unknown;
-}
+};
 
 export function jsonOf<T = TaskJson>(result: object): T {
   return JSON.parse(textOf(result)) as T;

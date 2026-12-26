@@ -20,6 +20,27 @@ describe("createMcpServer (transport independent, as used by stdio)", () => {
     await client.close();
   });
 
+  it.each([
+    ["agent", 0.03],
+    ["estimated", 0.0042],
+    ["unknown", 0],
+  ] as const)("preserves %s cost in MCP usage", async (costSource, costUsd) => {
+    const engine = new FakeEngine();
+    const server = createMcpServer({ engine, logger: silentLogger, principal: { id: "local", name: "stdio", scopes: ["tasks"] } });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await server.connect(a);
+    const client = new Client({ name: "t", version: "1" });
+    await client.connect(b);
+    try {
+      const task = await engine.startTask({ prompt: "meter" }, { clientId: "stdio" });
+      task.usage = { ...task.usage, costSource, costUsd };
+      const view = jsonOf(await client.callTool({ name: "get_task", arguments: { task_id: task.id } }));
+      expect(view.usage).toMatchObject({ cost_source: costSource, cost_usd: costUsd });
+    } finally {
+      await client.close();
+    }
+  });
+
   it("omits vault tools when no vault is configured", async () => {
     const server = createMcpServer({ engine: new FakeEngine(), logger: silentLogger, principal: { id: "local", name: "stdio", scopes: ["admin"] } });
     const [a, b] = InMemoryTransport.createLinkedPair();

@@ -56,17 +56,30 @@ describe("MCP tools over Streamable HTTP", () => {
       const started = jsonOf(await c.callTool({ name: "start_task", arguments: { prompt: "login" } }));
       const waiting = c.callTool({ name: "wait_task", arguments: { task_id: started.id, timeout_sec: 5 } });
       await new Promise((r) => setTimeout(r, 100));
-      ts.engine.ask(started.id, { kind: "code", prompt: "Enter the SMS code" });
+      const question = ts.engine.ask(started.id, { kind: "code", prompt: "Enter the SMS code", expiresAt: "2030-01-01T00:00:00.000Z" });
       const asked = jsonOf(await waiting);
       expect(asked.status).toBe("waiting_input");
       expect(asked.needs_answer).toMatchObject({ question_id: "q1", kind: "code", prompt: "Enter the SMS code" });
       expect(Object.keys(asked)[0]).toBe("needs_answer");
       expect(asked.next).toContain("answer_question");
 
-      const answered = jsonOf(await c.callTool({ name: "answer_question", arguments: { task_id: started.id, question_id: "q1", value: "123456" } }));
+      expect(asked.id).toBe(started.id);
+      expect(asked.needs_answer?.expires_at).toBe(question.expiresAt);
+      for (const alias of ["task_id", "question", "pendingQuestion"]) expect(asked).not.toHaveProperty(alias);
+
+      const readme = readFileSync(new URL("../../README.md", import.meta.url), "utf8");
+      const example = [...readme.matchAll(/```json\s+([\s\S]*?)```/g)].find(([block]) => block.includes('"waiting_input"'));
+      expect(example).toBeDefined();
+      expect(JSON.parse(example![1]!)).toEqual({ needs_answer: asked.needs_answer, id: "task_example", status: asked.status });
+
+      const answered = jsonOf(await c.callTool({ name: "answer_question", arguments: { task_id: asked.id, question_id: asked.needs_answer!.question_id, value: "123456" } }));
       expect(answered.status).toBe("running");
       expect(answered.needs_answer).toBeUndefined();
       expect(ts.engine.lastAnswer).toEqual({ value: "123456", by: "asker" });
+      ts.engine.finish(answered.id, { outcome: "success", summary: "Logged in", artifactIds: [] });
+      const done = jsonOf(await c.callTool({ name: "wait_task", arguments: { task_id: asked.id } }));
+      expect(done).toMatchObject({ id: started.id, status: "succeeded", result: { summary: "Logged in" } });
+      expect(done.needs_answer).toBeUndefined();
     });
   });
 

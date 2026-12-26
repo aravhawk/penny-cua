@@ -92,13 +92,12 @@ const HAND_BACK_PROMPT = "Continue the task from the current page. Take one fres
  * such stretch is still bounded (and every reset costs a tool call, which counts against the step limit).
  */
 const NUDGES = [
-  "You ended your turn without calling finish_task, so the task is not finished. If you still need information, make your next tool call now; if you have everything, call finish_task with outcome, summary and data (if the task asked for data). Do not answer with text alone.",
-  "Your turn ended again without a tool call, so nothing happened. Make the next tool call now (snapshot, click, open, ...), or call finish_task if the task is done or cannot be done. Do not reply with text or reasoning alone.",
-  "Final reminder: end this turn with a tool call. Call finish_task now: outcome success with the result, or outcome failure with what stopped you.",
+  "The task is still open. Take the next action or call finish_task with your result.",
+  "Still no tool call. Act now or report the blocker with finish_task.",
+  "Final reminder: call finish_task now with your result or what stopped you.",
 ];
-/** Sent instead of a nudge when a turn held only reasoning (or nothing): the agent planned a step and stopped before making it. */
-const CONTINUE_PROMPT =
-  "Your last turn ended with reasoning only and no tool call, so the step you planned did not run. Do not describe the next step: make that tool call now (for example the snapshot you were about to take). Call finish_task only when the task is done or cannot be done.";
+/** Sent instead of a nudge when a turn held only reasoning (or nothing). */
+const CONTINUE_PROMPT = "Your turn ended with reasoning only and no tool call. Please make that tool call now.";
 /** On this many turns in a row without a tool call, retry at a higher reasoning effort (when escalation applies to the agent). */
 const ESCALATE_IDLE_TURNS = 2;
 
