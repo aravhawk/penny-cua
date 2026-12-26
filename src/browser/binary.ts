@@ -40,6 +40,7 @@ export function resolveAgentDesktop(config: Config): ResolvedBinary | undefined 
   const name = config.desktop.command;
   const found = name.includes("/") ? (existsSync(name) ? name : undefined) : onPath(name);
   if (found) return { command: found, args: [], source: found === name ? "config" : "path" };
+  if (name !== "agent-desktop") return undefined;
   try {
     const require = createRequire(import.meta.url);
     const pkgPath = require.resolve("agent-desktop/package.json");

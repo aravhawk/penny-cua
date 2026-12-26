@@ -31,7 +31,7 @@ function readTokens(raw: unknown): TokenCounts | undefined {
   const output = num(raw["outputTokens"] ?? raw["output_tokens"] ?? raw["completionTokens"]);
   if (input === undefined && output === undefined) return undefined;
   const cached = num(raw["cachedReadTokens"] ?? raw["cacheReadTokens"] ?? raw["cachedTokens"] ?? raw["cache_read_input_tokens"]) ?? 0;
-  return { input: input ?? 0, output: output ?? 0, cached };
+  return { input: input ?? 0, output: output ?? 0, cached: Math.min(cached, input ?? 0) };
 }
 
 /**
@@ -111,8 +111,9 @@ export class UsageMeter {
     return this.advance();
   }
 
-  /** Apply the `session/prompt` response; reads token counts and an optional dollar cost from usage / _meta. */
+  /** Read the latest prompt's token counts from _meta.usage or usage. */
   promptResponse(response: unknown): number {
+    this.lastPrompt = undefined;
     if (!isRecord(response)) return 0;
     const meta = isRecord(response["_meta"]) ? response["_meta"] : {};
     const tokens = readTokens(meta["usage"]) ?? readTokens(response["usage"]);

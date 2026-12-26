@@ -3,6 +3,7 @@ import { arch, platform } from "node:os";
 import { join } from "node:path";
 import type { Config } from "../config/schema.js";
 import type { TaskSpec } from "../types.js";
+import { InvalidInputError } from "../util/errors.js";
 import { writeJsonFile } from "../util/fs.js";
 import { chromeVersion, findChrome } from "./binary.js";
 import { displayArgs, type BrowserMode } from "./display.js";
@@ -65,7 +66,9 @@ export function planLaunch(config: Config, spec: TaskSpec, opts: { profilesDir: 
   const { mode } = opts;
   const headless = mode.headless;
   const executablePath = findChrome(config);
-  const profileDir = join(opts.profilesDir, sanitizeProfileName(spec.profile ?? "default"));
+  const profile = sanitizeProfileName(spec.profile ?? "default");
+  if (profile === "." || profile === "..") throw new InvalidInputError("browser profile must name a directory inside profiles");
+  const profileDir = join(opts.profilesDir, profile);
   const args = [...(b.stealth ? STEALTH_ARGS : []), `--lang=${b.locale}`, `--window-size=${b.viewport.width},${b.viewport.height}`, ...displayArgs(mode), ...b.args];
   const userAgent = b.stealth || b.userAgent ? buildUserAgent(executablePath, b.userAgent) : undefined;
   const cfg: Record<string, unknown> = {

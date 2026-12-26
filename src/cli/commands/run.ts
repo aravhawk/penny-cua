@@ -152,7 +152,7 @@ export function register(program: Command, load: () => LoadedConfig): void {
           if (event.type === "question" && !answered.has(event.question.id)) {
             answered.add(event.question.id);
             if (!interactive) {
-              say(`  ? ${event.question.prompt}\n    answer with: penny-cua tasks answer ${task.id} ${event.question.id} <value>`);
+              say(`  ? ${event.question.prompt}\n    answer with: penny-cua tasks answer ${task.id} --question ${event.question.id} <value>`);
               continue;
             }
             const value = await askOnTty(event.question);
