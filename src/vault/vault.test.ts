@@ -32,6 +32,12 @@ interface VaultJson {
 const readVaultJson = () => JSON.parse(readFileSync(file, "utf8")) as VaultJson;
 const writeVaultJson = (v: unknown) => writeFileSync(file, JSON.stringify(v, null, 2));
 
+const flipFirstByte = (b64: string) => {
+  const buf = Buffer.from(b64, "base64");
+  buf[0] = (buf[0] ?? 0) ^ 0xff;
+  return buf.toString("base64");
+};
+
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "penny-vault-"));
   file = join(dir, "vault", "vault.json");
@@ -287,16 +293,11 @@ describe("tamper and corruption detection", () => {
     await v.add({ kind: "note", label: "second", fields: { text: "another secret" } });
   });
   const reopen = () => open({ env: { PENNY_CUA_VAULT_PASSPHRASE: PASS } });
-  const flip = (b64: string) => {
-    const buf = Buffer.from(b64, "base64");
-    buf[0] = (buf[0] ?? 0) ^ 0xff;
-    return buf.toString("base64");
-  };
 
   it("detects a modified record ciphertext", async () => {
     const f = readVaultJson();
     const first = f.records[0]!;
-    first.ciphertext = flip(first.ciphertext);
+    first.ciphertext = flipFirstByte(first.ciphertext);
     writeVaultJson(f);
     expect(await reasonOf(reopen().unlock())).toBe("corrupt");
   });
@@ -342,7 +343,7 @@ describe("tamper and corruption detection", () => {
 
   it("detects a modified wrapped key", async () => {
     const f = readVaultJson();
-    f.wrappedKey.ciphertext = flip(f.wrappedKey.ciphertext);
+    f.wrappedKey.ciphertext = flipFirstByte(f.wrappedKey.ciphertext);
     writeVaultJson(f);
     expect(await reasonOf(reopen().unlock())).toBe("bad_credentials");
   });
@@ -516,7 +517,9 @@ describe("export and import", () => {
     const exported = await a.exportEncrypted("export passphrase 1");
     expect(await reasonOf(a.importEncrypted(exported, "wrong export pass"))).toBe("bad_credentials");
     const parsed = JSON.parse(exported);
-    parsed.ciphertext = Buffer.from("x" + Buffer.from(parsed.ciphertext, "base64").toString("latin1").slice(1), "latin1").toString("base64");
+    const original = parsed.ciphertext;
+    parsed.ciphertext = flipFirstByte(original);
+    expect(Buffer.from(parsed.ciphertext, "base64")).not.toEqual(Buffer.from(original, "base64"));
     expect(await reasonOf(a.importEncrypted(JSON.stringify(parsed), "export passphrase 1"))).toBe("bad_credentials");
     expect(await reasonOf(a.importEncrypted("{}", "export passphrase 1"))).toBe("invalid_input");
     expect(existsSync(file)).toBe(true);
