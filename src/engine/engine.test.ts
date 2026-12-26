@@ -130,6 +130,20 @@ describe("engine caps", () => {
     expect(Date.now() - started).toBeLessThan(15_000);
   });
 
+  it.each(["initialize", "session/new"])("enforces the task deadline while %s is stalled", async (phase) => {
+    // A silent ACP agent, or a real mock agent blocked on its MCP relay during session/new.
+    const silent = { command: process.execPath, args: ["-e", "process.stdin.resume(); setTimeout(() => process.exit(), 5000)"] };
+    const h = harness({
+      script: { turns: [] },
+      browserMcp: false,
+      ...(phase === "initialize" ? { agentExtra: silent } : { deps: { relayCommand: silent } }),
+    });
+    const task = await h.engine.startTask({ prompt: "x", timeoutSec: 1 });
+    const done = await h.engine.waitTask(task.id, { timeoutMs: 3000 });
+    if (phase === "session/new") expect(h.mockLog().some((e) => e.type === "session/new")).toBe(true);
+    expect(done.status).toBe("timed_out");
+  });
+
   it("enforces the per-task budget on usage updates", async () => {
     const h = harness({ script: { turns: [[{ usage: { used: 1000, cost: 0.02 } }, { usage: { used: 2000, cost: 0.5 } }, { hang: true }]] } });
     const task = await h.run({ budgetUsd: 0.1 });

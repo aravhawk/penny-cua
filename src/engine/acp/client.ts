@@ -44,6 +44,8 @@ export interface AcpConnectionOptions {
   permission: PermissionContext;
   onUpdate: (update: SessionUpdate) => void;
   onPermission?: (decision: PermissionDecision, title: string) => void;
+  /** Stop waiting for initialize before the caller has a connection it can close. */
+  initializeSignal?: AbortSignal;
   /** Delay between SIGTERM and SIGKILL when closing. */
   killGraceMs?: number;
 }
@@ -159,11 +161,15 @@ export class AcpConnection {
     });
 
     try {
-      const initRequest: Promise<InitializeResponse> = conn.agent.request(methods.agent.initialize, {
-        protocolVersion: 1,
-        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-        clientInfo: CLIENT_INFO,
-      });
+      const initRequest: Promise<InitializeResponse> = conn.agent.request(
+        methods.agent.initialize,
+        {
+          protocolVersion: 1,
+          clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+          clientInfo: CLIENT_INFO,
+        },
+        { cancellationSignal: opts.initializeSignal, stopWaitingOnCancel: true },
+      );
       const init = await withTimeout(Promise.race([spawnFailure, initRequest]), INIT_TIMEOUT_MS, "agent initialize");
       instance = new AcpConnection(child, conn, init, opts, exited, authState, diag);
       return instance;

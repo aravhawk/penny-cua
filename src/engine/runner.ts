@@ -150,6 +150,7 @@ export class TaskRun {
   private readonly budgetUsd: number | undefined;
   private readonly killGraceMs: number;
 
+  private readonly initializeAbort = new AbortController();
   private conn: AcpConnection | undefined;
   private env: BrowserEnvironment | undefined;
   private ended: { status: RunOutcome["status"]; error: string } | undefined;
@@ -229,15 +230,21 @@ export class TaskRun {
     if (this.ended || this.finished) return;
     this.ended = { status, error };
     this.host.hitl.cancel(this.taskId, error);
-    void this.conn?.cancel();
-    this.forceTimer = setTimeout(() => void this.conn?.close(), this.killGraceMs);
-    this.forceTimer.unref();
+    // Before a session exists there is no session/cancel to send.
+    if (!this.conn) this.initializeAbort.abort();
+    else if (!this.conn.sessionId) void this.conn.close();
+    else {
+      void this.conn.cancel();
+      this.forceTimer = setTimeout(() => void this.conn?.close(), this.killGraceMs);
+      this.forceTimer.unref();
+    }
     this.releaseFinishWaiters();
   }
 
   /** Stop without touching task state (daemon shutdown); the task stays recoverable on disk. */
   interrupt(): void {
     this.interrupted = true;
+    this.initializeAbort.abort();
     this.host.hitl.cancel(this.taskId, "daemon shutting down");
     this.releaseFinishWaiters();
     void this.conn?.close();
@@ -282,6 +289,8 @@ export class TaskRun {
   }
 
   private async runAgent(): Promise<void> {
+    // Session setup can itself stall, for example while the agent connects its MCP servers.
+    this.armDeadline();
     const { deps, store, rpc } = this.host;
     const task = this.requireTask();
     const taskDir = store.ensureDirs(this.taskId);
@@ -357,6 +366,7 @@ export class TaskRun {
 
     const conn = await AcpConnection.open({
       agent,
+      initializeSignal: this.initializeAbort.signal,
       cwd: taskDir,
       model: task.spec.model ?? agent.model,
       logger: this.logger,
@@ -370,6 +380,7 @@ export class TaskRun {
     if (this.ended || this.interrupted) return;
 
     const session = await conn.startSession({ mcpServers, cwd: taskDir, ...(resume ? { resume } : {}) });
+    if (this.ended || this.interrupted) return;
     const restored = session.mode !== "new";
     const caps = conn.capabilities;
     store.writeRuntime(this.taskId, {
@@ -398,7 +409,6 @@ export class TaskRun {
     }
     if (this.ended || this.interrupted) return;
 
-    this.armDeadline();
     const prev = task.spec.resumeFrom ? this.host.getTask(task.spec.resumeFrom) : undefined;
     const firstPrompt = buildPrompt({
       spec: this.opts.prompt !== undefined ? { ...task.spec, prompt: this.opts.prompt } : task.spec,
