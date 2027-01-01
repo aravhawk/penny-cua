@@ -6,11 +6,15 @@ allowBuilds:
   esbuild: true
 
 # Security pins for transitive dependencies (GHSA-w3gc-668g-rf8f: cross-spawn <7.1.1;
-# GHSA-42h4-gpjh-8xhf and five sibling advisories: domutils <4.1.0, via mailparser > htmlparser2).
+# GHSA-42h4-gpjh-8xhf and five sibling advisories: domutils <4.1.0, via mailparser > htmlparser2;
+# GHSA-58cg-cf7x-xrp8: minimatch 11.x <11.0.33, via eslint and typescript-eslint).
 overrides:
   cross-spawn: 7.1.2
   'domutils@<4.1.0': 4.1.2
+  'minimatch@>=11.0.0 <11.0.33': 11.0.33
 
 # Permit the security patch during pnpm’s default release cooldown.
 minimumReleaseAgeExclude:
   - hono@4.13.27
+  - '@isaacs/nonrecursive-glob-match@1.1.15'
+  - minimatch@11.0.33
